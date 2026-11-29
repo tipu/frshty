@@ -31,6 +31,7 @@ from services import work_store
 
 DREAM_WINDOW_DAYS = 7
 DREAM_TIMEOUT = 900
+DREAM_ATTEMPTS = 2
 DREAM_HOUR = 4
 DREAM_BOARD_KEY = "frshty"
 MIN_SESSIONS = 2
@@ -338,7 +339,14 @@ def run(config: dict, now: datetime | None = None) -> dict:
         days=DREAM_WINDOW_DAYS, min_sessions=MIN_SESSIONS, max_proposals=MAX_PROPOSALS,
         files=", ".join(files) or "none", index=index or "(empty)",
         digests="\n\n".join(f"=== TASK {i} ===\n{d['text']}" for i, d in digests.items()))
-    raw = llm.run_fast(prompt, timeout=DREAM_TIMEOUT)
+    raw = None
+    for attempt in range(1, DREAM_ATTEMPTS + 1):
+        raw = llm.run_fast(prompt, timeout=DREAM_TIMEOUT)
+        if raw is not None:
+            break
+        if attempt < DREAM_ATTEMPTS:
+            log.emit("work_dream", f"memory review: model call {attempt} of {DREAM_ATTEMPTS} "
+                                   "failed; retrying")
     if raw is None:
         log.emit("work_dream_error", "memory review: the model call failed; "
                                      "see /claude for the invocation record")

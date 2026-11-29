@@ -161,9 +161,25 @@ def test_a_change_that_does_not_fit_the_memory_folder_is_dropped(
 def test_a_failed_model_call_files_nothing(config, tmp_path, monkeypatch):
     _session(tmp_path, ["launch prompt", STALE])
     _session(tmp_path, ["launch prompt", STALE])
-    _llm(monkeypatch, None)
+    calls = _llm(monkeypatch, None)
     assert work_dream.run(config)["error"] == "llm invocation failed"
+    assert len(calls) == work_dream.DREAM_ATTEMPTS
     assert _proposals() == []
+
+
+def test_a_failed_model_call_is_retried_once(config, tmp_path, monkeypatch):
+    a = _session(tmp_path, ["launch prompt", STALE])
+    b = _session(tmp_path, ["launch prompt", STALE])
+    answers = [None, json.dumps({"proposals": [_proposal([a, b], [STALE, STALE])]})]
+    calls = []
+
+    def fake(prompt, **kwargs):
+        calls.append(prompt)
+        return answers.pop(0)
+    monkeypatch.setattr(work_dream.llm, "run_fast", fake)
+    result = work_dream.run(config)
+    assert len(calls) == 2
+    assert [p["sessions"] for p in result["proposed"]] == [[a, b]]
 
 
 def test_fewer_than_two_corrected_sessions_skips_the_model(config, tmp_path, monkeypatch):
