@@ -90,7 +90,7 @@ def work_live_check(ctx: TaskContext) -> TaskResult:
     return TaskResult("ok", artifacts={"checks": live_check.run_due(ctx.config, now=ctx.now)})
 
 
-@task("work_dream", timeout=work_dream.DREAM_TIMEOUT + 300)
+@task("work_dream", timeout=work_dream.DREAM_TIMEOUT * work_dream.DREAM_ATTEMPTS + 300)
 def work_dream_task(ctx: TaskContext) -> TaskResult:
     if not work_dream.enabled(ctx.config):
         return TaskResult("ok", artifacts={"skipped": "dream disabled"})
