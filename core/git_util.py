@@ -249,7 +249,11 @@ def worktree_entries(repo_path, timeout: int = 60) -> list[list[str]] | None:
 def worktree_loss(worktree, timeout: int = 60) -> str:
     """What removing `worktree` would lose: "" when it has no modified and no
     untracked file and a remote-tracking branch holds its HEAD, else the
-    reason it must stay.
+    reason it must stay. A HEAD counts as held too when the tree of each
+    commit that no remote-tracking branch holds equals the tree of a commit
+    that one holds: origin has every file of those commits, and only their
+    messages go, as with a local revert that the remote later received as a
+    different commit.
 
     --untracked-files=all overrides a status.showUntrackedFiles=no config.
     `git status` cannot see a change to a file marked skip-worktree or
@@ -269,7 +273,16 @@ def worktree_loss(worktree, timeout: int = 60) -> str:
                                      "refs/remotes"], timeout=timeout)
     if held.returncode != 0:
         return f"git for-each-ref failed: {held.stderr.strip()[:200]}"
-    if not held.stdout.strip():
+    if held.stdout.strip():
+        return ""
+    local = run_git_status(worktree, ["log", "HEAD", "--not", "--remotes", "--format=%T"],
+                           timeout=timeout)
+    if local.returncode != 0:
+        return f"git log failed: {local.stderr.strip()[:200]}"
+    trees = run_git_status(worktree, ["log", "--remotes", "--format=%T"], timeout=timeout)
+    if trees.returncode != 0:
+        return f"git log failed: {trees.stderr.strip()[:200]}"
+    if not set(local.stdout.split()) <= set(trees.stdout.split()):
         return "HEAD is on no remote branch"
     return ""
 

@@ -85,8 +85,9 @@ def test_removes_an_idle_pushed_clean_worktree_and_keeps_the_rest(tmp_path):
     dirty = _add(repo, state, "autofix_worktrees", "dirty")
     (dirty / "new.txt").write_text("work")
     local = _add(repo, state, "pr_worktrees", "local")
-    _git(local, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty",
-         "-m", "unpushed")
+    (local / "work.txt").write_text("work")
+    _git(local, "add", "work.txt")
+    _git(local, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "unpushed")
     _age(local)
 
     result = pr_worktree_gc.sweep(config, force=True, platform=_Platform({"fresh": "OPEN"}))
@@ -99,6 +100,38 @@ def test_removes_an_idle_pushed_clean_worktree_and_keeps_the_rest(tmp_path):
     assert fresh.is_dir() and _locked(repo, str(fresh))
     assert dirty.is_dir() and _locked(repo, str(dirty))
     assert local.is_dir() and _locked(repo, str(local))
+
+
+def test_removes_an_idle_worktree_whose_unpushed_head_has_a_tree_origin_holds(tmp_path):
+    repo, state, config = _project(tmp_path)
+    (repo / "a.txt").write_text("a")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-m", "add a")
+    _git(repo, "push", "origin", "main:done")
+    _git(repo, "fetch", "origin")
+    reverted = _add(repo, state, "pr_worktrees", "done")
+    _git(reverted, "-c", "user.email=t@t", "-c", "user.name=t", "revert", "--no-edit", "HEAD")
+    _age(reverted)
+    changed = _add(repo, state, "pr_worktrees", "local")
+    (changed / "b.txt").write_text("b")
+    _git(changed, "add", "b.txt")
+    _git(changed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "add b")
+    _age(changed)
+    undone = _add(repo, state, "pr_worktrees", "fresh")
+    (undone / "c.txt").write_text("c")
+    _git(undone, "add", "c.txt")
+    _git(undone, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "add c")
+    _git(undone, "-c", "user.email=t@t", "-c", "user.name=t", "revert", "--no-edit", "HEAD")
+    _age(undone)
+
+    result = pr_worktree_gc.sweep(config, force=True, platform=_Platform())
+
+    assert result == {"removed": [str(reverted)],
+                      "kept": {str(changed): "HEAD is on no remote branch",
+                               str(undone): "HEAD is on no remote branch"}}
+    assert not reverted.exists()
+    assert changed.is_dir() and _locked(repo, str(changed))
+    assert undone.is_dir() and _locked(repo, str(undone))
 
 
 def test_leaves_a_worktree_frshty_did_not_lock(tmp_path):
