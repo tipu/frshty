@@ -75,6 +75,12 @@ def _ticket_owns(pr: dict) -> str:
     return ""
 
 
+def _ticket_pr_behind(ticket_key: str, pr: dict) -> bool:
+    ts = state.load("tickets").get(ticket_key) or {}
+    return any(p.get("repo") == pr["repo"] and p.get("id") == pr["id"] and p.get("merge_behind_base")
+               for p in ts.get("prs", []))
+
+
 def check(config: dict):
     instance_key = config["job"]["key"]
     platform = make_platform(config)
@@ -1168,10 +1174,12 @@ def _check_base_fresh(config, platform, pr, seen, base_url, heads_cache=None, ti
     """Merge the base into the PR branch. The merge resolves conflicts too.
 
     It runs under [pr] auto_update_branch. A ticket PR that conflicts with
-    its base gets the merge without that setting: the ticket cannot merge
-    until the conflict is gone."""
-    conflicting = bool(ticket_key) and seen.get("mergeable") == "CONFLICTING"
-    if not config.get("pr", {}).get("auto_update_branch") and not conflicting:
+    its base, or whose last merge the platform refused because the branch
+    is behind its base, gets the merge without that setting: the ticket
+    cannot merge until the branch holds its base."""
+    must_sync = bool(ticket_key) and (seen.get("mergeable") == "CONFLICTING"
+                                      or _ticket_pr_behind(ticket_key, pr))
+    if not config.get("pr", {}).get("auto_update_branch") and not must_sync:
         return
     base_branch = pr.get("base") or base_branch_for(config, pr["repo"])
     repo_path = _repo_path_for(config, pr)
