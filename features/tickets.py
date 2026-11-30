@@ -38,6 +38,7 @@ def _label(key: str, ts: dict) -> str:
 
 
 _VERDICT_RE = re.compile(r"^VERDICT:\s*(PASS|FAIL)\b", re.MULTILINE | re.IGNORECASE)
+_BEHIND_BASE_RE = re.compile(r"commits? behind|not up to date with the base", re.IGNORECASE)
 
 
 def emit_once(
@@ -2524,6 +2525,10 @@ def _merge(config, ticket, ts, base_url, force: bool = False) -> dict:
     all_merged = True
     for pr in prs:
         result = platform.merge_pr(pr["repo"], pr["id"])
+        if result.get("error") and _BEHIND_BASE_RE.search(str(result["error"])):
+            pr["merge_behind_base"] = True
+        else:
+            pr.pop("merge_behind_base", None)
         if result.get("error"):
             log.emit("ticket_merge_error", f"{_label(ticket['key'], ts)}: Failed to merge PR #{pr['id']} in {pr['repo']}: {result['error']}",
                 links={"detail": f"{base_url}/tickets/{ticket['key']}", "pr": pr.get("url", "")},

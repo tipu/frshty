@@ -768,6 +768,34 @@ class TestMerge:
             result = tickets._merge(fake_config, make_ticket(), ts, "http://base")
         assert result["status"] == "in_review"
 
+    def test_merge_refused_behind_base_marks_the_pr(self, fake_config, tmp_state):
+        mock_platform = MagicMock()
+        mock_platform.merge_pr.return_value = {"error": '{"type": "error", "error": {"message": '
+            '"1 failed merge check", "fields": {"merge_checks": ["At most 0 commits behind destination"]}}}'}
+        mock_platform.get_pr_comments.return_value = []
+        ts = make_ticket_state(status="in_review", prs=[{"repo": "r", "id": 1, "url": "u"}])
+        _own_prs_seen(ts["prs"])
+
+        with patch("features.tickets.make_platform", return_value=mock_platform), \
+             patch("features.ticket_pr.make_platform", return_value=mock_platform), \
+             patch("features.tickets.log"):
+            result = tickets._merge(fake_config, make_ticket(), ts, "http://base")
+        assert result["prs"][0]["merge_behind_base"] is True
+
+    def test_other_merge_error_clears_the_behind_mark(self, fake_config, tmp_state):
+        mock_platform = MagicMock()
+        mock_platform.merge_pr.return_value = {"error": "conflict"}
+        mock_platform.get_pr_comments.return_value = []
+        ts = make_ticket_state(status="in_review",
+                               prs=[{"repo": "r", "id": 1, "url": "u", "merge_behind_base": True}])
+        _own_prs_seen(ts["prs"])
+
+        with patch("features.tickets.make_platform", return_value=mock_platform), \
+             patch("features.ticket_pr.make_platform", return_value=mock_platform), \
+             patch("features.tickets.log"):
+            result = tickets._merge(fake_config, make_ticket(), ts, "http://base")
+        assert "merge_behind_base" not in result["prs"][0]
+
     def test_no_prs_noop(self, fake_config):
         ts = make_ticket_state(status="in_review")
         result = tickets._merge(fake_config, make_ticket(), ts, "http://base")

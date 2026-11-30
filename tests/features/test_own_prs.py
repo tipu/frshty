@@ -92,6 +92,25 @@ class TestCheckBaseFresh:
             own_prs._check_base_fresh(self._cfg(enabled=False), platform, make_pr(), {}, "http://base")
         mock_sync.assert_not_called()
 
+    def test_ticket_pr_behind_base_syncs_without_the_flag(self, tmp_state):
+        pr = make_pr()
+        state.save("tickets", {"PROJ-1": {"prs": [{"repo": pr["repo"], "id": pr["id"],
+                                                   "merge_behind_base": True}]}})
+        with patch("features.own_prs.branch_sync.sync_branch_with_base",
+                   return_value={"result": "skip"}) as mock_sync, \
+             patch("features.own_prs._repo_path_for", return_value="/repo"):
+            own_prs._check_base_fresh(self._cfg(enabled=False), MagicMock(), pr, {}, "http://base",
+                                      ticket_key="PROJ-1")
+        mock_sync.assert_called_once()
+
+    def test_ticket_pr_not_behind_stays_put_without_the_flag(self, tmp_state):
+        pr = make_pr()
+        state.save("tickets", {"PROJ-1": {"prs": [{"repo": pr["repo"], "id": pr["id"]}]}})
+        with patch("features.own_prs.branch_sync.sync_branch_with_base") as mock_sync:
+            own_prs._check_base_fresh(self._cfg(enabled=False), MagicMock(), pr, {}, "http://base",
+                                      ticket_key="PROJ-1")
+        mock_sync.assert_not_called()
+
     def test_synced_logs_and_clears_ci_sha(self):
         platform = MagicMock()
         seen = {"ci_fix_sha": "old", "ci_unrelated_sha": "old"}
