@@ -51,6 +51,7 @@ class TestEnsureKey:
         text = (tmp_path / "config").read_text()
         assert "Host github.com github-*" in text
         assert "Host bitbucket.org bitbucket-*" in text
+        assert "HostName ssh.bitbucket.org" in text
         assert "IdentityFile ~/.ssh/id_ed25519" in text
         assert "/tmp/.ssh-host" not in text
 

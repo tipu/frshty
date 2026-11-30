@@ -30,7 +30,7 @@ Host github.com github-*
     IdentitiesOnly yes
 
 Host bitbucket.org bitbucket-*
-    HostName bitbucket.org
+    HostName ssh.bitbucket.org
     User git
     IdentityFile ~/.ssh/{key}
     IdentitiesOnly yes
