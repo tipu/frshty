@@ -2324,6 +2324,7 @@ def _release_foreign_pr_hold(config: dict, key: str, ts: dict, base_url: str) ->
     return ts
 
 
+MERGE_ERROR_EVENT = "ticket_merge_error"
 _KNOWN_PR_STATES = frozenset({"OPEN", "MERGED", "DECLINED", "CLOSED", "SUPERSEDED", "DELETED"})
 
 
@@ -2366,10 +2367,12 @@ def _merge_approved_foreign_prs(config: dict, ticket: dict, ts: dict, base_url: 
         if ci_summary(checks) != "passing":
             return ts
     merged = [p for p in held if infos[(p["repo"], p["id"])].get("state") == "MERGED"]
+    if _merge_blocked(key, ts, base_url):
+        return ts
     for p in open_held:
         result = platform.merge_pr(p["repo"], p["id"])
         if result.get("error"):
-            log.emit("ticket_merge_error",
+            log.emit(MERGE_ERROR_EVENT,
                 f"{_label(key, ts)}: Failed to merge approved PR #{p['id']} in {p['repo']}: {result['error']}",
                 links={"detail": f"{base_url}/tickets/{key}", "pr": p.get("url", "")},
                 meta={"ticket": key, "repo": p["repo"], "pr_id": p["id"], "error": result["error"]})
@@ -2379,6 +2382,7 @@ def _merge_approved_foreign_prs(config: dict, ticket: dict, ts: dict, base_url: 
             links={"detail": f"{base_url}/tickets/{key}", "pr": p.get("url", "")},
             meta={"ticket": key, "repo": p["repo"], "pr_id": p["id"], "foreign": True})
         merged.append(p)
+    blocked_attempts.clear_event(key, MERGE_ERROR_EVENT)
     if not can_transition(ts.get("status", "new"), "merged"):
         return ts
     ts.pop(state.FOREIGN_PRS_KEY, None)
@@ -2504,6 +2508,20 @@ def _hold_for_approvals(config, ticket, ts, base_url, pr_info_map=None) -> bool:
     return bool(names)
 
 
+def _merge_blocked(key: str, ts: dict, base_url: str) -> bool:
+    """Whether a merge loop the event log caught stops this merge. The block
+    wakes when JOB_BLOCK_HOURS pass or the operator forces the merge."""
+    stop = blocked_attempts.event_blocked(key, MERGE_ERROR_EVENT)
+    if not stop:
+        return False
+    log.emit("ticket_merge_blocked",
+        f"{_label(key, ts)}: merge skipped: the same merge failure looped: "
+        f"{stop['error'][:200]}",
+        links={"detail": f"{base_url}/tickets/{key}"},
+        meta={"ticket": key, "category": "noise"})
+    return True
+
+
 def _merge(config, ticket, ts, base_url, force: bool = False) -> dict:
     platform = make_platform(config)
     prs = ts.get("prs", [])
@@ -2522,6 +2540,11 @@ def _merge(config, ticket, ts, base_url, force: bool = False) -> dict:
             meta={"ticket": ticket["key"], "reason": hold, "comments_owed": len(owed)})
         return ts
 
+    if force:
+        blocked_attempts.clear_event(ticket["key"], MERGE_ERROR_EVENT)
+    elif _merge_blocked(ticket["key"], ts, base_url):
+        return ts
+
     all_merged = True
     for pr in prs:
         result = platform.merge_pr(pr["repo"], pr["id"])
@@ -2530,7 +2553,7 @@ def _merge(config, ticket, ts, base_url, force: bool = False) -> dict:
         else:
             pr.pop("merge_behind_base", None)
         if result.get("error"):
-            log.emit("ticket_merge_error", f"{_label(ticket['key'], ts)}: Failed to merge PR #{pr['id']} in {pr['repo']}: {result['error']}",
+            log.emit(MERGE_ERROR_EVENT, f"{_label(ticket['key'], ts)}: Failed to merge PR #{pr['id']} in {pr['repo']}: {result['error']}",
                 links={"detail": f"{base_url}/tickets/{ticket['key']}", "pr": pr.get("url", "")},
                 meta={"ticket": ticket["key"], "repo": pr["repo"], "pr_id": pr["id"], "error": result["error"]})
             all_merged = False
@@ -2540,6 +2563,7 @@ def _merge(config, ticket, ts, base_url, force: bool = False) -> dict:
                 meta={"ticket": ticket["key"], "repo": pr["repo"], "pr_id": pr["id"]})
 
     if all_merged:
+        blocked_attempts.clear_event(ticket["key"], MERGE_ERROR_EVENT)
         ts = _mark_ticket_merged(config, ticket, ts)
     return ts
 

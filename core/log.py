@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
+import core.blocked as _blocked
 import core.db as _db
 import core.loops as _loops
 from core.state import _instance_key_cv as _instance_key_cv
@@ -63,8 +64,10 @@ def emit(event: str, summary: str, links: dict | None = None, meta: dict | None 
 
     A failure event that repeats with the same text for one ticket is a retry
     loop, and core.loops says when to add one loop_detected event for it. The
-    event, the check and the loop event share one transaction, so two
-    failures written at once cannot both count the same streak."""
+    loop blocks the source of the event on that ticket and files one board
+    item, the same way the worker stops a job loop. The event, the check, the
+    block and the loop event share one transaction, so two failures written
+    at once cannot both count the same streak."""
     if conn is None and _loops.is_retry_event(event):
         try:
             with _db.tx() as c:
@@ -98,25 +101,83 @@ def emit(event: str, summary: str, links: dict | None = None, meta: dict | None 
         print(f"[{job}] log_emit_failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     print(f"[{job}] {event}: {summary}", flush=True)
     if written and _loops.is_retry_event(event):
-        _flag_retry(event, instance_key, job, (meta or {}).get("ticket"), conn)
+        _flag_retry(event, summary, instance_key, job, (meta or {}).get("ticket"), conn)
     return record
 
 
-def _flag_retry(event: str, instance_key: str, job: str, ticket, conn) -> None:
+def _flag_retry(event: str, summary: str, instance_key: str, job: str, ticket, conn) -> None:
+    if conn is None:
+        try:
+            with _db.tx() as c:
+                return _flag_retry(event, summary, instance_key, job, ticket, c)
+        except Exception as e:
+            print(f"[{job}] log_emit_failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            return
     try:
         looping = _loops.retry_loop(instance_key, event, ticket, conn)
+        if looping:
+            stopped = _blocked.block_event(conn, instance_key, ticket, event, summary)
+        else:
+            stopped = _blocked.after_event(conn, instance_key, ticket, event, summary)
     except Exception as e:
         emit(_loops.LOOP_CHECK_ERROR, f"{event}: {type(e).__name__}: {e}",
              job=job, instance_key=instance_key, conn=conn)
         return
     if not looping:
+        if stopped:
+            emit("event_blocked_again",
+                 f"{event} on {ticket} failed the same way after its block woke: {summary[:200]}",
+                 meta={"ticket": ticket, "event": event},
+                 job=job, instance_key=instance_key, conn=conn)
         return
     emit(_loops.LOOP_EVENT,
          f"{event} repeated {_loops.LOOP_THRESHOLD} times in a row with the same text"
-         f"{(' on ' + str(ticket)) if ticket else ''} and nothing changed between them",
+         f"{(' on ' + str(ticket)) if ticket else ''} and nothing changed between them"
+         f"{'; its source waits ' + str(_blocked.JOB_BLOCK_HOURS) + ' hours' if stopped else ''}",
          meta={"loop": "retry", "event": event, "ticket": ticket,
-               "count": _loops.LOOP_THRESHOLD},
+               "count": _loops.LOOP_THRESHOLD, "blocked": stopped},
          job=job, instance_key=instance_key, conn=conn)
+    if stopped:
+        _file_event_loop_item(event, summary, instance_key, job, ticket, conn)
+
+
+def _file_event_loop_item(event: str, summary: str, instance_key: str, job: str,
+                          ticket, conn) -> None:
+    """File one board item for an event loop the block stopped, on the
+    transaction that wrote the block. The proposal key names the instance,
+    event and ticket, so a loop that comes back while its item is open files
+    no second item. A savepoint keeps a failed filing from leaving half an
+    item in the transaction that commits the event.
+
+    services.work_store is imported here, not at the top, because it imports
+    core.llm and core.llm imports this module: a top-level import breaks
+    `import core.llm` when that module loads first."""
+    from services import work_store as _work_store
+    text = summary[:300]
+    conn.execute("SAVEPOINT event_loop_item")
+    try:
+        _work_store.create_proposal(
+            f"Event loop on {instance_key}: {event} on {ticket} repeated "
+            f"{_loops.LOOP_THRESHOLD} times with the same text",
+            note=f"frshty stopped the source of {event} on {ticket} for "
+                 f"{_blocked.JOB_BLOCK_HOURS} hours at a time: {text}",
+            instance_key=_work_store.BOARD_INSTANCE_KEY,
+            brief=f"The {event} event on ticket {ticket} of instance {instance_key} repeated "
+                  f"{_loops.LOOP_THRESHOLD} times in a row with the same text. Last text: "
+                  f"{text}. frshty stopped the source of {event} on {ticket} for "
+                  f"{_blocked.JOB_BLOCK_HOURS} hours, and each try after that which fails "
+                  f"the same way stops it again. Find why the event repeats and fix the "
+                  f"cause.",
+            proposal_key=f"event-loop:{instance_key}:{event}:{ticket}", conn=conn)
+    except (_work_store.ProposalKeyHeld, _work_store.ProposalSuppressed):
+        pass
+    except Exception as e:
+        conn.execute("ROLLBACK TO event_loop_item")
+        emit(_loops.LOOP_ITEM_FILE_ERROR,
+             f"{event} ticket={ticket}: could not file the loop item: {type(e).__name__}: {e}",
+             meta={"ticket": ticket, "event": event},
+             job=job, instance_key=instance_key, conn=conn)
+    conn.execute("RELEASE event_loop_item")
 
 
 MAX_LOG_LINES = 50000

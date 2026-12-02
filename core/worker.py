@@ -19,7 +19,7 @@ from services import work_store
 
 ORPHAN_POLL_INTERVAL = 60
 FAILURE_REPORT_INTERVAL = 3600
-LOOP_ITEM_FILE_ERROR = "loop_item_file_error"
+LOOP_ITEM_FILE_ERROR = loops.LOOP_ITEM_FILE_ERROR
 
 normalize_reason = loops.normalize_reason
 
