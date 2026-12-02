@@ -39,7 +39,7 @@
         }
       },
       manual() {
-        return this.questions.length > 1 || this.questions.some(q => q.multiSelect);
+        return this.questions.length > 1 || this.questions.some(q => q.multiSelect || q.secret);
       },
       ready() {
         return this.questions.every((q, i) => (this.sel[i] || []).length > 0 || this.ownText(i));
@@ -106,7 +106,10 @@
       <div class="wq-label">{{ o.label }}</div>
       <div class="wq-desc" v-if="o.description">{{ o.description }}</div>
     </div>
-    <input class="wq-own" v-if="questions.length > 1" v-model="own[qi]" :disabled="busy"
+    <input class="wq-own" v-if="q.secret" type="password" autocomplete="off" v-model="own[qi]" :disabled="busy"
+           @input="typed(qi)" @keydown.enter.prevent="send"
+           placeholder="Secret — the board stores this answer as [redacted]" />
+    <input class="wq-own" v-else-if="questions.length > 1" v-model="own[qi]" :disabled="busy"
            @input="typed(qi)" @keydown.enter.prevent="send"
            placeholder="Other — type your own answer to this question…" />
   </div>

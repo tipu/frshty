@@ -10,7 +10,12 @@ live agent is sent, so a reply still reaches the session whole.
 The patterns are narrow on purpose. A key word counts only when a ':' or '='
 follows it, so prose that says "the token expired" and code that names
 `password_field` stay as they are, and a bare one-time code carries no key
-word at all."""
+word at all.
+
+An answer to a login question often holds no key word either: the operator
+types the email address and then the password, as in
+`someone@example.com Hunter2!x`. A token that follows an email address and
+holds a letter and a digit or a symbol is read as that password."""
 
 import re
 
@@ -22,6 +27,14 @@ _KEY_VALUE_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]+[_-])*(?:" + _KEY_WORDS + r"))"
     r"(?![A-Za-z0-9_])([\"']?[ \t]*[:=][ \t]*)"
     r"(\"[^\"\n]*\"|'[^'\n]*'|[^\s,;\"']+)")
+_EMAIL = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+_EMAIL_SECRET_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])(?!git@)(" + _EMAIL
+    + r"(?>[ \t]*[/|,;:]++[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]++))"
+    r"(?!" + _EMAIL + r")(?![^\s\"'`<>/]{0,128}/)"
+    r"(?![^\s\"'`<>]{0,124}\.git(?![^\s\"'`<>]))(?!\d{4}-\d\d-\d\d)"
+    r"(?=[^\s\"'`<>]{0,127}[A-Za-z])(?=[^\s\"'`<>]{0,127}[0-9!#$%^&*+=?~])"
+    r"([^\s\"'`<>]{6,}+)")
 _CALL_RE = re.compile(r"[A-Za-z_][\w.]*\(\)?")
 _PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
@@ -49,7 +62,8 @@ def redact_secrets(text: str) -> str:
         return text
     for pattern in _PATTERNS:
         text = pattern.sub(PLACEHOLDER, text)
-    return _KEY_VALUE_RE.sub(_key_value, text)
+    text = _KEY_VALUE_RE.sub(_key_value, text)
+    return _EMAIL_SECRET_RE.sub(lambda m: m.group(1) + PLACEHOLDER, text)
 
 
 def redact_json(value):
