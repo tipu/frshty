@@ -1785,6 +1785,38 @@ class TestQuestions:
                            "AND kind = 'operator_reply'", (item_id,))
         assert json.loads(row["payload"])["text"] == "password: [redacted] and code 482913"
 
+    def test_a_secret_question_is_marked_and_its_answer_stored_redacted(self, monkeypatch):
+        from unittest.mock import MagicMock
+        item_id, sid = self._mkrun("secret question")
+        asked = {"questions": [{"question": "Which login should I use for the portal?",
+                                "header": "Secret", "options": [
+                                    {"label": "skip", "description": "no login"}]}]}
+        assert work_store.record_question(sid, asked) == "recorded"
+        item = db.query_one("SELECT pending_question FROM work_items WHERE id = ?", (item_id,))
+        assert json.loads(item["pending_question"])["questions"][0]["secret"] is True
+        sender = MagicMock(return_value=True)
+        monkeypatch.setattr(work_store, "tmux_send", sender)
+        monkeypatch.setattr(work_store, "agent_running", lambda k, a="claude": True)
+        work_store.reply(item_id, "Secret: someone@example.com correcthorse")
+        assert sender.call_args.args[1] == "Secret: someone@example.com correcthorse"
+        row = db.query_one("SELECT payload FROM work_events WHERE work_item_id = ? "
+                           "AND kind = 'operator_reply'", (item_id,))
+        assert json.loads(row["payload"])["text"] == "[redacted]"
+
+    def test_a_question_is_marked_secret_before_it_is_redacted(self):
+        item_id, sid = self._mkrun("secret question redacted text")
+        asked = {"questions": [{"question": "What is the someone@example.com password?",
+                                "header": "Login", "options": []}]}
+        work_store.record_question(sid, asked)
+        item = db.query_one("SELECT pending_question FROM work_items WHERE id = ?", (item_id,))
+        assert json.loads(item["pending_question"])["questions"][0]["secret"] is True
+
+    def test_an_ordinary_question_is_not_marked_secret(self):
+        item_id, sid = self._mkrun("plain question")
+        work_store.record_question(sid, self.QUESTIONS)
+        item = db.query_one("SELECT pending_question FROM work_items WHERE id = ?", (item_id,))
+        assert "secret" not in json.loads(item["pending_question"])["questions"][0]
+
     def test_objective_is_stored_redacted(self):
         item_id = _mkitem("log in as mtrainoul with password=Hunter2!x")
         row = db.query_one("SELECT objective FROM work_items WHERE id = ?", (item_id,))
