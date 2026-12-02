@@ -1205,7 +1205,7 @@ class TestUnreachableTask:
 
     def _down(self, config=None, now=NOW):
         with patch.object(upwork_client, "rooms",
-                          side_effect=upwork_client.UpworkAuthError(
+                          side_effect=RuntimeError(
                               "connect ECONNREFUSED ::1:9222")), \
                 patch.object(ui, "run_haiku") as haiku:
             result = ui.check(config if config is not None else _config(),
@@ -1368,7 +1368,7 @@ class TestUnreachableTask:
              artifacts={"skipped": ui.UNREACHABLE_SKIP})
         mine = self._down()["alerted"]
         with patch.object(upwork_client, "rooms",
-                          side_effect=upwork_client.UpworkAuthError("logged out")), \
+                          side_effect=RuntimeError("connect ECONNREFUSED ::1:9222")), \
                 patch.object(ui, "run_haiku"):
             theirs = ui.check(_config(), instance_key="someclient", now=NOW)["alerted"]
         assert mine and theirs and mine != theirs

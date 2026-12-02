@@ -24,6 +24,7 @@ even after its message has left the read window.
 """
 import json
 import os
+import re
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -33,7 +34,7 @@ import core.log as log
 import core.state as state
 from core.claude_runner import parse_structured, run_agentic, run_haiku, strict_object
 from core.llm import _SKIP_PERMISSIONS, consume_last_error, reset_last_error
-from services import work_launch, work_store
+from services import auth_health, work_launch, work_store
 
 STATE_MODULE = "direct_inbox"
 FOLLOWUP_TAG = "followup"
@@ -44,6 +45,8 @@ DEFAULT_INTERVAL_MINUTES = 30
 DEFAULT_WINDOW_HOURS = 72
 DEFAULT_MAX_PENDING = 5
 DECLINE_HOLD_DAYS = 7
+GMAIL_AUTH_ERROR = re.compile(r"(?i)oauth|authenticat|reconnect|unauthori[sz]ed|not connected"
+                              r"|disconnected|not available|no such tool|unknown tool")
 DEFAULT_GMAIL_QUERY = ("in:inbox to:me -category:promotions -category:social"
                        " -category:updates -category:forums")
 DEFAULT_GVOICE_BIN = "gvoice"
@@ -124,9 +127,14 @@ These threads were already judged at the newest message time shown. Skip a
 thread whose newest message time still matches:
 {judged}
 
+When a Gmail tool call fails, or the Gmail tools are missing, stop there.
+Answer with an empty threads list and put the error text, word for word, in
+gmail_error. Otherwise gmail_error is an empty string.
+
 Answer with ONE json object and nothing else:
 
 {{
+  "gmail_error": "<the Gmail tool error, or an empty string>",
   "threads": [
     {{
       "thread_id": "<the Gmail thread id>",
@@ -179,6 +187,7 @@ Answer with ONE json object and nothing else:
 """
 
 GMAIL_SCHEMA = strict_object({
+    "gmail_error": {"type": "string"},
     "threads": {"type": "array", "items": strict_object({
         "thread_id": {"type": "string"},
         "last_at": {"type": "string"},
@@ -381,6 +390,8 @@ def read_emails(config: dict, instance_key: str, now: datetime) -> tuple[list[di
                          function_name="direct_inbox_gmail", schema=GMAIL_SCHEMA, **kwargs)
     if output is None:
         error = consume_last_error() or "no reason was recorded"
+        if GMAIL_AUTH_ERROR.search(error):
+            auth_health.record_broken("gmail", error, instance_key)
         return [], _fail(instance_key, "direct_inbox_gmail_failed",
                          f"the Gmail connector run failed: {error[:500]}",
                          {"output": "", "error": error[:2000]})
@@ -389,6 +400,14 @@ def read_emails(config: dict, instance_key: str, now: datetime) -> tuple[list[di
         return [], _fail(instance_key, "direct_inbox_gmail_failed",
                          "the Gmail connector run returned no thread list",
                          {"output": (output or "")[:500]})
+    gmail_error = str(verdict.get("gmail_error") or "").strip()
+    if gmail_error:
+        if GMAIL_AUTH_ERROR.search(gmail_error):
+            auth_health.record_broken("gmail", gmail_error, instance_key)
+        return [], _fail(instance_key, "direct_inbox_gmail_failed",
+                         f"a Gmail tool call failed: {gmail_error[:500]}",
+                         {"error": gmail_error[:2000]})
+    auth_health.record_ok("gmail", instance_key)
     conversations = []
     for item in verdict["threads"]:
         if not isinstance(item, dict):
@@ -462,6 +481,9 @@ def _gvoice(config: dict, instance_key: str) -> tuple[dict | None, str]:
         signed_out = result.returncode == 2 or _signed_out(cmd[0], env)
         hint = (" (signed out: run `scripts/instance.py gvoice-login <config>` on the host"
                 f" to sign {env.get('GVOICE_PROFILE_DIR', '')} in)" if signed_out else "")
+        if signed_out:
+            auth_health.record_broken("gvoice", f"`{' '.join(cmd)}` exited {result.returncode}:"
+                                      f" {result.stderr.strip()[-300:]}", instance_key)
         return None, _fail(instance_key, "direct_inbox_gvoice_failed",
                            f"`{' '.join(cmd)}` exited {result.returncode}{hint}:"
                            f" {result.stderr.strip()[-300:]}",
@@ -475,6 +497,7 @@ def _gvoice(config: dict, instance_key: str) -> tuple[dict | None, str]:
         return None, _fail(instance_key, "direct_inbox_gvoice_failed",
                            f"`{' '.join(cmd)}` printed no message list",
                            {"cmd": cmd, "stdout": result.stdout[:300]})
+    auth_health.record_ok("gvoice", instance_key)
     return payload, ""
 
 

@@ -15,6 +15,10 @@ from core.claude_runner import run_claude_code
 from core.commit_message import merge_message_args
 from core.llm import NO_PUBLISH_RULE
 from features.pr_ci import FAILED_STATES, PASSED_STATES, held_unrelated
+from services import auth_health
+
+GH_AUTH_EXIT = 4
+GH_AUTH_ERROR = re.compile(r"gh auth login|HTTP 401|Bad credentials")
 
 
 def make_platform(config: dict):
@@ -721,10 +725,19 @@ class GitHubPlatform(_CIMonitorMixin):
         return self._gh_env_cache or None
 
     def _run_gh(self, args: list[str]) -> subprocess.CompletedProcess:
-        return subprocess.run(
+        result = subprocess.run(
             ["gh"] + args, capture_output=True, text=True, timeout=60,
             env=self._gh_env(),
         )
+        account = (self.config.get("github") or {}).get("account") or ""
+        integration = f"gh:{account}" if account else "gh"
+        if result.returncode == 0:
+            auth_health.record_ok(integration)
+        elif result.returncode == GH_AUTH_EXIT or GH_AUTH_ERROR.search(result.stderr or ""):
+            auth_health.record_broken(
+                integration, f"gh {' '.join(args[:2])} exited {result.returncode}:"
+                f" {(result.stderr or '').strip()[:300]}")
+        return result
 
     def _graphql(self, query: str, **variables) -> dict | None:
         args = ["api", "graphql", "-f", f"query={query}"]
