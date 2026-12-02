@@ -186,3 +186,37 @@ def state_module(config: dict, module: str) -> str:
     """The state module a scanner keeps for the capture this config reads."""
     name = scope(config)
     return f"{module}:{name}" if name else module
+
+
+SLACK_INT = "~/Documents/dev/slack_int"
+TOKENS_FILE = "tokens.json"
+
+
+def client_workspaces(config: dict) -> list[str]:
+    """The workspaces the instance's Slack client shows: [slack] workspace,
+    every [[slack.workspaces]] entry and every [slack] client_workspaces name.
+    client_workspaces names a workspace the client shows and no scanner
+    reads."""
+    slack = (config or {}).get("slack") or {}
+    names = [str(slack.get("workspace") or "")]
+    names += [str(entry.get("workspace") or "") for entry in slack.get("workspaces") or []]
+    names += [str(name) for name in slack.get("client_workspaces") or []]
+    return [name for name in dict.fromkeys(names) if name]
+
+
+def tokens_path(config: dict) -> str:
+    """The slack_int tokens.json the instance sees. scripts/instance.py puts
+    the instance's own tokens there, at the checkout path [container]
+    slack_int names."""
+    checkout = ((config or {}).get("container") or {}).get("slack_int") or SLACK_INT
+    return os.path.join(os.path.expanduser(checkout), TOKENS_FILE)
+
+
+def tokens(config: dict) -> dict:
+    """The captured Slack session of each workspace the instance holds."""
+    try:
+        with open(tokens_path(config)) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}

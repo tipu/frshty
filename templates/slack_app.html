@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slack — frshty</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:ital,wght@0,400;0,700;0,900;1,400&display=swap">
+<link rel="stylesheet" href="/static/frshty-slack-app.css">
+<script src="/static/vendor/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" v-cloak class="sk" @click="closeMenus">
+
+<header class="sk-top">
+    <div class="sk-top-nav">
+        <button class="sk-icon-btn" title="Back" @click.stop="goBack">&#x2190;</button>
+        <button class="sk-icon-btn" title="Forward" @click.stop="goForward">&#x2192;</button>
+    </div>
+    <form class="sk-search" @submit.prevent="runSearch">
+        <span class="sk-search-icon">&#x2315;</span>
+        <input v-model="searchQuery" :placeholder="'Search ' + (team ? team.name : '')">
+    </form>
+    <div class="sk-top-right">
+        <button class="sk-me" @click.stop="menu = menu === 'me' ? '' : 'me'" :title="me ? userName(me.id) : ''">
+            <img v-if="me" :src="avatar(me.id, 72)" alt="">
+            <span class="sk-presence" :class="{ away: myPresence === 'away' }"></span>
+        </button>
+    </div>
+</header>
+
+<nav class="sk-rail">
+    <button v-for="w in workspaces" :key="w.workspace" class="sk-team"
+            :class="{ active: w.workspace === ws, off: !w.signed_in || (teams[w.workspace] && teams[w.workspace].off) }"
+            :title="teams[w.workspace] ? teams[w.workspace].name : w.workspace"
+            @click.stop="openWorkspace(w.workspace)">
+        <img v-if="teams[w.workspace] && teams[w.workspace].icon" :src="teams[w.workspace].icon" alt="">
+        <span v-else>{{ initials(teams[w.workspace] ? teams[w.workspace].name : w.workspace) }}</span>
+        <i v-if="badge(w.workspace)" class="sk-team-badge">{{ badge(w.workspace) }}</i>
+    </button>
+</nav>
+
+<aside class="sk-side">
+    <div class="sk-side-head">
+        <button class="sk-team-name" @click.stop="menu = menu === 'team' ? '' : 'team'">
+            {{ team ? team.name : ws }} <span class="sk-caret">&#x25BE;</span>
+        </button>
+    </div>
+    <div v-if="menu === 'team' && team" class="sk-menu sk-menu-team" @click.stop>
+        <div class="sk-menu-title">
+            <img v-if="team.icon" :src="team.icon" alt="">
+            <div><b>{{ team.name }}</b><div class="sk-muted">{{ team.domain }}.slack.com</div></div>
+        </div>
+        <a class="sk-menu-item" :href="team.url" target="_blank" rel="noopener">Open in Slack</a>
+    </div>
+    <div class="sk-side-scroll" v-if="signedIn">
+        <div class="sk-side-item" :class="{ active: view === 'search' }" v-if="searchResults" @click="view = 'search'">
+            <span class="sk-ico">&#x2315;</span> Search results
+        </div>
+        <div class="sk-section" @click="toggleSection('channels')">
+            <span class="sk-caret" :class="{ shut: collapsed.channels }">&#x25BE;</span> Channels
+        </div>
+        <template v-if="!collapsed.channels">
+            <div v-for="c in channels" :key="c.id" class="sk-side-item"
+                 :class="{ active: c.id === channelId && view === 'channel', unread: isUnread(c.id) }"
+                 @click="openChannel(c.id)">
+                <span class="sk-ico">{{ c.is_private ? '&#x1F512;&#xFE0E;' : '#' }}</span>
+                <span class="sk-label">{{ c.name }}</span>
+                <i v-if="mentions(c.id)" class="sk-badge">{{ mentions(c.id) }}</i>
+            </div>
+        </template>
+        <div class="sk-section" @click="toggleSection('dms')">
+            <span class="sk-caret" :class="{ shut: collapsed.dms }">&#x25BE;</span> Direct messages
+        </div>
+        <template v-if="!collapsed.dms">
+            <div v-for="c in dms" :key="c.id" class="sk-side-item sk-dm"
+                 :class="{ active: c.id === channelId && view === 'channel', unread: isUnread(c.id) }"
+                 @click="openChannel(c.id)">
+                <span v-if="c.is_im" class="sk-dm-ava">
+                    <img :src="avatar(c.user, 48)" alt="">
+                    <span class="sk-presence" :class="{ away: presence[c.user] !== 'active' }"></span>
+                </span>
+                <span v-else class="sk-dm-ava sk-mpim">{{ mpimCount(c) }}</span>
+                <span class="sk-label">{{ channelTitle(c) }}<span v-if="c.is_im && me && c.user === me.id" class="sk-you"> you</span></span>
+                <i v-if="mentions(c.id)" class="sk-badge">{{ mentions(c.id) }}</i>
+            </div>
+        </template>
+    </div>
+</aside>
+
+<main class="sk-main">
+    <div v-if="!signedIn" class="sk-empty">
+        <h2>{{ ws }}</h2>
+        <p>{{ loadError || 'This workspace has no captured Slack session.' }}</p>
+    </div>
+
+    <template v-else-if="view === 'search'">
+        <div class="sk-head">
+            <div class="sk-head-title">Search: “{{ searchResults ? searchResults.query : '' }}”</div>
+        </div>
+        <div class="sk-list sk-search-list">
+            <div v-if="searchResults && !searchResults.matches.length" class="sk-empty"><p>No results.</p></div>
+            <div v-for="m in (searchResults ? searchResults.matches : [])" :key="m.iid || m.ts" class="sk-msg sk-search-hit"
+                 @click="openSearchHit(m)">
+                <div class="sk-hit-ch">{{ m.channel && m.channel.is_im ? 'Direct message' : '#' + (m.channel ? m.channel.name : '') }}</div>
+                <div class="sk-msg-row">
+                    <img class="sk-ava" :src="avatar(m.user, 72)" alt="">
+                    <div class="sk-msg-body">
+                        <div class="sk-msg-meta"><b class="sk-name">{{ m.username && !m.user ? m.username : userName(m.user) }}</b>
+                            <span class="sk-time" :title="fullTime(m.ts)">{{ dayLabel(m.ts) }} {{ clock(m.ts) }}</span></div>
+                        <div class="sk-text" v-html="renderMessage(m)"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </template>
+
+    <template v-else-if="channel">
+        <div class="sk-head">
+            <button class="sk-head-title" @click.stop="channel.is_im ? openProfile(channel.user) : null">
+                <template v-if="channel.is_im"><img class="sk-head-ava" :src="avatar(channel.user, 48)" alt="">{{ channelTitle(channel) }}</template>
+                <template v-else><span class="sk-ico">{{ channel.is_private ? '&#x1F512;&#xFE0E;' : '#' }}</span>{{ channelTitle(channel) }}</template>
+                <span class="sk-caret">&#x25BE;</span>
+            </button>
+            <div class="sk-head-topic" v-if="channelInfo && channelInfo.topic && channelInfo.topic.value" v-html="renderText(channelInfo.topic.value)"></div>
+            <div class="sk-head-right" v-if="channelInfo && channelInfo.num_members">
+                <span class="sk-members">&#x1F464;&#xFE0E; {{ channelInfo.num_members }}</span>
+            </div>
+        </div>
+        <div class="sk-list" ref="list" @scroll="onScroll">
+            <div class="sk-fill"></div>
+            <div v-if="loadingOlder" class="sk-loading">Loading…</div>
+            <div v-if="!hasMore && messages.length" class="sk-intro">
+                <h2><template v-if="channel.is_im">{{ channelTitle(channel) }}</template><template v-else>{{ channel.is_private ? '' : '#' }}{{ channelTitle(channel) }}</template></h2>
+                <p class="sk-muted" v-if="channel.is_im">This conversation is just between you and {{ channelTitle(channel) }}.</p>
+                <p class="sk-muted" v-else>This is the very beginning of the <b>{{ channelTitle(channel) }}</b> channel.</p>
+            </div>
+            <template v-for="(m, i) in messages" :key="m.ts">
+                <div v-if="newDay(messages, i)" class="sk-day"><span>{{ dayLabel(m.ts) }}</span></div>
+                <div v-if="unreadMark && unreadMark === m.ts" class="sk-new"><span>New</span></div>
+                <message-row :m="m" :compact="compact(messages, i)" :ctx="ctx" :thread="false"></message-row>
+            </template>
+        </div>
+        <composer :ctx="ctx" :placeholder="'Message ' + (channel.is_im || channel.is_mpim ? channelTitle(channel) : '#' + channelTitle(channel))"
+                  @send="sendMessage($event, '')"></composer>
+    </template>
+    <div v-else class="sk-empty"><p>{{ loadError || 'Loading…' }}</p></div>
+</main>
+
+<section class="sk-pane" v-if="pane">
+    <template v-if="pane === 'thread' && thread">
+        <div class="sk-pane-head">
+            <div><b>Thread</b> <span class="sk-muted">{{ channel && !channel.is_im ? '#' + channelTitle(channel) : (channel ? channelTitle(channel) : '') }}</span></div>
+            <button class="sk-icon-btn" @click="pane = ''">&#x2715;</button>
+        </div>
+        <div class="sk-list" ref="threadList">
+            <template v-for="(m, i) in threadMessages" :key="m.ts">
+                <message-row :m="m" :compact="i > 1 && compact(threadMessages, i)" :ctx="ctx" :thread="true"></message-row>
+                <div v-if="i === 0 && threadMessages.length > 1" class="sk-reply-count"><span>{{ threadMessages.length - 1 }} {{ threadMessages.length === 2 ? 'reply' : 'replies' }}</span></div>
+            </template>
+        </div>
+        <composer :ctx="ctx" placeholder="Reply…" :broadcast="channel && !channel.is_im ? channelTitle(channel) : ''"
+                  @send="sendMessage($event, thread.ts)"></composer>
+    </template>
+    <template v-if="pane === 'profile' && profileUser">
+        <div class="sk-pane-head">
+            <b>Profile</b>
+            <button class="sk-icon-btn" @click="pane = ''">&#x2715;</button>
+        </div>
+        <div class="sk-profile">
+            <img class="sk-profile-img" :src="avatar(profileUser.id, 512)" alt="">
+            <div class="sk-profile-name">
+                {{ realName(profileUser.id) }}
+                <span v-if="profileUser.profile && profileUser.profile.pronouns" class="sk-muted sk-pronouns">{{ profileUser.profile.pronouns }}</span>
+            </div>
+            <div v-if="profileUser.profile && profileUser.profile.title" class="sk-profile-title">{{ profileUser.profile.title }}</div>
+            <div v-if="profileUser.profile && (profileUser.profile.status_text || profileUser.profile.status_emoji)" class="sk-profile-status">
+                <span v-html="emojiHtml(profileUser.profile.status_emoji)"></span> {{ profileUser.profile.status_text }}
+            </div>
+            <div class="sk-profile-line">
+                <span class="sk-presence-inline" :class="{ away: presence[profileUser.id] !== 'active' }"></span>
+                {{ presence[profileUser.id] === 'active' ? 'Active' : 'Away' }}
+            </div>
+            <div class="sk-profile-line" v-if="profileUser.tz">&#x1F552;&#xFE0E; {{ localTime(profileUser.tz) }} local time</div>
+            <div class="sk-profile-actions">
+                <button v-if="me && profileUser.id === me.id" class="sk-btn" @click="openEditProfile">Edit Profile</button>
+                <button v-if="me && profileUser.id === me.id" class="sk-btn" @click="openStatus">Set a status</button>
+                <button v-if="!me || profileUser.id !== me.id" class="sk-btn" @click="messageUser(profileUser.id)">Message</button>
+            </div>
+            <div class="sk-profile-contact" v-if="profileUser.profile && (profileUser.profile.email || profileUser.profile.phone)">
+                <h4>Contact information</h4>
+                <div v-if="profileUser.profile.email" class="sk-contact"><span class="sk-contact-ico">&#x2709;&#xFE0E;</span>
+                    <div><div class="sk-muted">Email Address</div><a :href="'mailto:' + profileUser.profile.email">{{ profileUser.profile.email }}</a></div></div>
+                <div v-if="profileUser.profile.phone" class="sk-contact"><span class="sk-contact-ico">&#x260E;&#xFE0E;</span>
+                    <div><div class="sk-muted">Phone</div><a :href="'tel:' + profileUser.profile.phone">{{ profileUser.profile.phone }}</a></div></div>
+            </div>
+        </div>
+    </template>
+</section>
+
+<div v-if="menu === 'me' && me" class="sk-menu sk-menu-me" @click.stop>
+    <div class="sk-menu-title">
+        <img :src="avatar(me.id, 72)" alt="">
+        <div><b>{{ realName(me.id) }}</b>
+            <div class="sk-muted"><span class="sk-presence-inline" :class="{ away: myPresence === 'away' }"></span> {{ myPresence === 'away' ? 'Away' : 'Active' }}</div></div>
+    </div>
+    <button class="sk-menu-status" @click="openStatus">
+        <span v-if="myStatus.emoji || myStatus.text"><span v-html="emojiHtml(myStatus.emoji)"></span> {{ myStatus.text }}</span>
+        <span v-else class="sk-muted">&#x263A;&#xFE0E; Update your status</span>
+    </button>
+    <button class="sk-menu-item" @click="togglePresence">Set yourself as <b>{{ myPresence === 'away' ? 'active' : 'away' }}</b></button>
+    <div class="sk-menu-sep"></div>
+    <button class="sk-menu-item" @click="openProfile(me.id); menu = ''">Profile</button>
+    <button class="sk-menu-item" @click="openEditProfile">Edit profile</button>
+    <div class="sk-menu-sep"></div>
+    <a class="sk-menu-item" href="/slack">Back to frshty</a>
+</div>
+
+<div v-if="modal" class="sk-modal-back" @click.self="modal = ''">
+    <form v-if="modal === 'status'" class="sk-modal" @submit.prevent="saveStatus">
+        <div class="sk-modal-head"><h3>Set a status</h3><button type="button" class="sk-icon-btn" @click="modal = ''">&#x2715;</button></div>
+        <div class="sk-status-input">
+            <input class="sk-emoji-field" v-model="statusForm.emoji" placeholder=":speech_balloon:">
+            <input v-model="statusForm.text" placeholder="What’s your status?" maxlength="100">
+        </div>
+        <div class="sk-status-presets">
+            <button type="button" v-for="p in statusPresets" :key="p.text" @click="statusForm.emoji = p.emoji; statusForm.text = p.text">
+                <span v-html="emojiHtml(p.emoji)"></span> {{ p.text }}</button>
+        </div>
+        <div class="sk-error" v-if="modalError">{{ modalError }}</div>
+        <div class="sk-modal-foot">
+            <button type="button" class="sk-btn" @click="clearStatus">Clear Status</button>
+            <button type="submit" class="sk-btn sk-btn-primary">Save</button>
+        </div>
+    </form>
+    <form v-if="modal === 'edit'" class="sk-modal sk-modal-wide" @submit.prevent="saveProfile">
+        <div class="sk-modal-head"><h3>Edit your profile</h3><button type="button" class="sk-icon-btn" @click="modal = ''">&#x2715;</button></div>
+        <div class="sk-edit">
+            <div class="sk-edit-fields">
+                <label>Full name<input v-model="profileForm.real_name"></label>
+                <label>Display name<input v-model="profileForm.display_name"></label>
+                <label>Title<input v-model="profileForm.title"></label>
+                <label>Name pronunciation<input v-model="profileForm.pronunciation" placeholder="Zoe (pronounced 'zo-ee')"></label>
+                <label>Pronouns<input v-model="profileForm.pronouns"></label>
+                <label>Phone<input v-model="profileForm.phone"></label>
+            </div>
+            <div class="sk-edit-photo"><div class="sk-muted">Profile photo</div><img :src="avatar(me.id, 192)" alt=""></div>
+        </div>
+        <div class="sk-error" v-if="modalError">{{ modalError }}</div>
+        <div class="sk-modal-foot">
+            <button type="button" class="sk-btn" @click="modal = ''">Cancel</button>
+            <button type="submit" class="sk-btn sk-btn-primary">Save Changes</button>
+        </div>
+    </form>
+</div>
+
+<div v-if="toast" class="sk-toast">{{ toast }}</div>
+</div>
+<script src="/static/frshty-slack-app.js"></script>
+</body>
+</html>

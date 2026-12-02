@@ -85,6 +85,29 @@ def test_no_covering_mount_and_no_workspace_mounts_nothing(host):
     assert instance.slack_int_views(c, binds) == []
 
 
+def test_listed_workspaces_get_their_tokens_and_a_missing_one_is_skipped(host, capsys):
+    slack, root, workspace, config_path = host
+    c = config(slack, workspace, slack={"workspaces": [{"workspace": "apexco"}],
+                                        "client_workspaces": ["quartzmeetings", "cobalt"]})
+    c["container"]["mounts"] = [str(slack.parent)]
+    instance.write_slack_tokens(c, root)
+    tokens = root / "slack" / "tokens.json"
+    assert json.loads(tokens.read_text()) == TOKENS
+    assert "no token for workspace 'cobalt'" in capsys.readouterr().err
+    binds = instance.mounts(c, config_path, root)
+    assert (str(tokens), str(slack / "tokens.json"), True) in binds
+    assert not any(host == str(slack / "tokens.json") for host, _, _ in binds)
+
+
+def test_listed_workspaces_without_a_covering_mount_get_a_view(host):
+    slack, root, workspace, config_path = host
+    c = config(slack, workspace, slack={"client_workspaces": ["quartzmeetings"]})
+    instance.write_slack_tokens(c, root)
+    binds = instance.mounts(c, config_path, root)
+    assert instance.slack_int_views(c, binds) == [str(slack)]
+    assert (str(root / "slack" / "tokens.json"), str(slack / "tokens.json"), True) in binds
+
+
 def test_missing_workspace_token_is_fatal(host):
     slack, root, workspace, _ = host
     c = config(slack, workspace, slack={"workspace": "cobalt"})
@@ -175,4 +198,4 @@ def test_every_listed_workspace_mounts_its_capture(host):
     for name in ("apexco", "quartzmeetings"):
         folder = str(slack / "messages" / name)
         assert (folder, folder, False) in binds
-    assert json.loads((root / "slack" / "tokens.json").read_text()) == {}
+    assert json.loads((root / "slack" / "tokens.json").read_text()) == TOKENS
