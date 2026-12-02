@@ -129,6 +129,11 @@ def slack_page():
     return _template("slack.html")
 
 
+@router.get("/slack/app", response_class=HTMLResponse)
+def slack_app_page():
+    return _template("slack_app.html")
+
+
 @router.get("/upwork", response_class=HTMLResponse)
 def upwork_page():
     return _template("upwork.html")

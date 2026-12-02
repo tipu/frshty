@@ -27,8 +27,9 @@ Its aws/, when present, is mounted at ~/.aws; it holds only the AWS profiles
 of that instance.
 An instance whose [slack] block names a workspace sees the slack_int checkout
 as a tmpfs that holds send.py, resolve_user.py and a tokens.json with the
-token of that one workspace, copied to ~/.frshty-containers/<key>/slack/ at
-`up`. Its own capture directory, from slack.messages_dir, lies inside it. An
+token of that workspace and of every workspace its [slack] block lists,
+copied to ~/.frshty-containers/<key>/slack/ at `up`. An instance without
+[slack] workspace that lists workspaces gets their tokens in the same file. Its own capture directory, from slack.messages_dir, lies inside it. An
 instance with no workspace whose mount covers the checkout, such as
 ~/Documents/dev, sees a tmpfs there too, with every entry of the checkout but
 the token files, .env and messages/, and an empty tokens.json. messages/ goes
@@ -271,24 +272,43 @@ def slack_workspace(config: dict) -> str:
     return str((config.get("slack") or {}).get("workspace") or "")
 
 
+def slack_listed_workspaces(config: dict) -> list[str]:
+    """The workspaces of [[slack.workspaces]] and [slack] client_workspaces."""
+    slack = config.get("slack") or {}
+    names = [str(entry.get("workspace") or "") for entry in slack.get("workspaces") or []]
+    names += [str(name) for name in slack.get("client_workspaces") or []]
+    return [name for name in dict.fromkeys(names) if name and name != slack_workspace(config)]
+
+
 def write_slack_tokens(config: dict, root: Path) -> None:
-    """Copy the token of the instance's own Slack workspace out of the
-    slack_int tokens.json into slack/tokens.json. An instance that names no
-    workspace gets an empty one."""
+    """Copy the tokens of the instance's own Slack workspaces out of the
+    slack_int tokens.json into slack/tokens.json: [slack] workspace, every
+    [[slack.workspaces]] entry and every [slack] client_workspaces name. A
+    missing token for [slack] workspace is fatal; a missing token for a listed
+    workspace is reported and skipped. An instance that names no workspace
+    gets an empty one."""
     key = config["job"]["key"]
     slack = slack_int_dir(config)
     if not slack.is_dir():
         return
     workspace = slack_workspace(config)
+    listed = slack_listed_workspaces(config)
     mine = {}
-    if workspace:
+    if workspace or listed:
         try:
             tokens = json.loads((slack / "tokens.json").read_text())
         except (OSError, ValueError) as e:
             raise SystemExit(f"{key}: cannot read {slack / 'tokens.json'}: {e}")
-        if workspace not in tokens:
+        if workspace and workspace not in tokens:
             raise SystemExit(f"{key}: {slack / 'tokens.json'} has no token for workspace {workspace!r}")
-        mine = {workspace: tokens[workspace]}
+        if workspace:
+            mine[workspace] = tokens[workspace]
+        for name in listed:
+            if name in tokens:
+                mine[name] = tokens[name]
+            else:
+                print(f"{key}: {slack / 'tokens.json'} has no token for workspace {name!r}",
+                      file=sys.stderr)
     (root / "slack").mkdir(exist_ok=True)
     (root / "slack").chmod(0o700)
     path = root / "slack" / "tokens.json"
@@ -300,15 +320,15 @@ def write_slack_tokens(config: dict, root: Path) -> None:
 
 def slack_int_views(config: dict, binds: list[tuple[str, str, bool]]) -> list[str]:
     """The container paths where a tmpfs stands in for the slack_int
-    checkout: the checkout path for an instance with a workspace, and the
-    place of the checkout inside every bind that covers it, such as
+    checkout: the checkout path for an instance with a workspace or a listed
+    workspace, and the place of the checkout inside every bind that covers it, such as
     ~/Documents/dev. Symlinks are resolved, so an alias of a parent counts."""
     key = config["job"]["key"]
     slack = slack_int_dir(config)
     if not slack.is_dir():
         return []
     real = slack.resolve()
-    views = [str(slack)] if slack_workspace(config) else []
+    views = [str(slack)] if slack_workspace(config) or slack_listed_workspaces(config) else []
     for host, inside, _ in binds:
         source = Path(host).resolve()
         if source == real:
