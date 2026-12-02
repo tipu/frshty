@@ -6,6 +6,7 @@ for the workspace. Only the methods in METHODS pass, and only for the
 workspaces core.slack_capture.client_workspaces names for the instance.
 """
 import json
+import re
 import urllib.parse
 
 import httpx
@@ -27,15 +28,19 @@ READ_METHODS = {
     "conversations.history", "conversations.replies", "conversations.info",
     "conversations.members", "users.info", "users.profile.get",
     "users.getPresence", "emoji.list", "search.messages", "bots.info",
+    "subscriptions.thread.getView",
 }
 WRITE_METHODS = {
     "chat.postMessage", "chat.update", "chat.delete", "reactions.add",
     "reactions.remove", "conversations.mark", "conversations.open",
-    "users.profile.set", "users.setPresence",
+    "users.profile.set", "users.setPresence", "subscriptions.thread.mark",
 }
 METHODS = READ_METHODS | WRITE_METHODS
 
 FILE_HOSTS = ("files.slack.com",)
+EDGE_URL = "https://edgeapi.slack.com/cache/{team}/users/search"
+TEAM_ID = re.compile(r"^[TE][A-Z0-9]+$")
+SEARCH_COUNT = 25
 FILE_REDIRECTS = 3
 
 _http = httpx.Client(timeout=API_TIMEOUT, limits=httpx.Limits(max_connections=64, max_keepalive_connections=32))
@@ -104,6 +109,31 @@ def api_call(workspace: str, method: str, body: dict):
                  meta={"workspace": workspace, "channel": body.get("channel"),
                        "thread_ts": body.get("thread_ts"), "ts": result.get("ts")})
     return result
+
+
+@router.post("/api/slack-app/{workspace}/users/search")
+def api_users_search(workspace: str, body: dict):
+    """People whose names match a query, from Slack's edge user search, for
+    the @ suggestions in the composer."""
+    team = str((body or {}).get("team") or "")
+    if not TEAM_ID.match(team):
+        return JSONResponse({"ok": False, "error": "bad team id"}, status_code=400)
+    creds = _session(workspace)
+    if not creds:
+        return JSONResponse({"ok": False, "error": "not_signed_in"}, status_code=404)
+    try:
+        resp = _http.post(EDGE_URL.format(team=team), headers={"Cookie": _cookie(creds)}, json={
+            "token": creds["token"], "query": str(body.get("query") or ""), "count": SEARCH_COUNT,
+            "fuzz": 1, "filter": "NOT deactivated",
+        })
+        resp.raise_for_status()
+        result = resp.json()
+    except (httpx.HTTPError, ValueError) as e:
+        log.emit("slack_app_error", f"Slack user search in {workspace} failed: {e}",
+                 links={"detail": f"{_config['_base_url']}/slack/app"},
+                 meta={"workspace": workspace, "error": str(e)})
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
+    return {"ok": True, "results": result.get("results") or []}
 
 
 @router.get("/api/slack-app/{workspace}/file")
