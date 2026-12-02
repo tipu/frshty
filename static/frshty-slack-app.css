@@ -390,6 +390,7 @@ a:hover { text-decoration: underline; }
 .sk-thread-new { background: var(--sk-red); color: #fff; font-size: 12px; font-weight: 700; border-radius: 9px; padding: 1px 8px; }
 .sk-thread-more { color: var(--sk-link); font-size: 13px; padding: 4px 20px 4px 68px; text-align: left; }
 .sk-thread-more:hover { text-decoration: underline; }
+.sk-threads-more { align-self: center; }
 .sk-compose-box { border: 1px solid #bbbabb; border-radius: 8px; background: #fff; }
 .sk-compose-box:focus-within { border-color: #868686; box-shadow: 0 0 0 1px rgba(29, 28, 29, 0.13); }
 .sk-compose-tools { display: flex; gap: 2px; padding: 4px 6px; background: #f8f8f8; border-radius: 8px 8px 0 0; }

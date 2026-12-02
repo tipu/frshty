@@ -191,7 +191,7 @@
 				const caret = el ? el.selectionStart : this.text.length;
 				const hit = this.text.slice(0, caret).match(/(^|\s)@([^\s@]{0,40})$/);
 				clearTimeout(this._suggestTimer);
-				if (!hit) { this.suggest = null; return; }
+				if (!hit) { this.closeSuggest(); return; }
 				const query = hit[2];
 				const start = caret - query.length - 1;
 				const seq = (this._suggestSeq || 0) + 1;
@@ -225,10 +225,15 @@
 			},
 			choose(item) {
 				const sg = this.suggest;
-				if (!sg || !item) return;
-				const label = '@' + item.label;
-				this.picked[label] = item.special ? `<!${item.id}>` : `<@${item.id}>`;
-				this.text = this.text.slice(0, sg.start) + label + ' ' + this.text.slice(sg.end);
+				const el = this.$refs.input;
+				const end = el ? el.selectionStart : sg && sg.end;
+				if (!sg || !item || !/^@[^\s@]*$/.test(this.text.slice(sg.start, end))) { this.closeSuggest(); return; }
+				const token = item.special ? `<!${item.id}>` : `<@${item.id}>`;
+				let label = '@' + item.label;
+				if (this.picked[label] && this.picked[label] !== token) label = `@${item.label} (${item.about || item.id})`;
+				if (this.picked[label] && this.picked[label] !== token) label = `@${item.label} (${item.id})`;
+				this.picked[label] = token;
+				this.text = this.text.slice(0, sg.start) + label + ' ' + this.text.slice(end);
 				const caret = sg.start + label.length + 1;
 				this.closeSuggest();
 				this.$nextTick(() => { const el = this.$refs.input; el.focus(); el.selectionStart = el.selectionEnd = caret; this.grow(); });
@@ -324,6 +329,7 @@
 				threadMessages: [],
 				threadsView: [],
 				threadsLoaded: false,
+				threadsHasMore: false,
 				threadCounts: {},
 				members: {},
 				people: {},
@@ -465,7 +471,7 @@
 					this.me = null; this.convs = []; this.counts = {};
 					this.users = {}; this.presence = {}; this.customEmoji = {};
 					this.channelId = ''; this.messages = []; this.pane = ''; this.thread = null;
-					this.threadsView = []; this.threadsLoaded = false; this.threadCounts = {}; this.members = {}; this.people = {};
+					this.threadsView = []; this.threadsLoaded = false; this.threadsHasMore = false; this.threadCounts = {}; this.members = {}; this.people = {};
 					this.searchResults = null; this.view = 'channel';
 					if (!entry.signed_in) { this.updateTitle(); return; }
 					const auth = await api(ws, 'auth.test');
@@ -725,9 +731,13 @@
 				await this.loadThreads();
 			},
 
-			async loadThreads() {
+			async loadThreads(more) {
 				const ws = this.ws;
-				const r = await this.call('subscriptions.thread.getView', { limit: 25 });
+				const older = this.threadsView[this.threadsView.length - 1];
+				if (more && !older) return;
+				const params = { limit: 25 };
+				if (more) params.current_ts = older.root.latest_reply;
+				const r = await this.call('subscriptions.thread.getView', params);
 				if (!r.ok || ws !== this.ws) return;
 				const threads = (r.threads || []).map(t => {
 					const root = t.root_msg;
@@ -743,7 +753,14 @@
 					if (info.ok && ws === this.ws && !this.convs.find(c => c.id === id)) this.convs.push(info.channel);
 				});
 				if (ws !== this.ws) return;
-				if (JSON.stringify(threads) !== JSON.stringify(this.threadsView)) this.threadsView = threads;
+				const key = t => t.root.channel + '/' + t.root.ts;
+				const fresh = new Set(threads.map(key));
+				const kept = this.threadsView.filter(t => !fresh.has(key(t)));
+				const merged = more ? kept.concat(threads)
+					: !r.has_more || !threads.length ? threads
+					: threads.concat(kept.filter(t => parseFloat(t.root.latest_reply) < parseFloat(threads[threads.length - 1].root.latest_reply)));
+				if (more || merged.length === threads.length) this.threadsHasMore = !!r.has_more;
+				if (JSON.stringify(merged) !== JSON.stringify(this.threadsView)) this.threadsView = merged;
 				this.loadUsers(this.usersIn(threads.flatMap(t => [t.root, ...t.replies])));
 				if (this.view !== 'threads' || document.hidden) return;
 				for (const t of threads) {

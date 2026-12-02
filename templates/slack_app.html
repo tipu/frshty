@@ -142,6 +142,7 @@
                 </template>
                 <composer :ctx="ctx" :channel="t.root.channel" placeholder="Reply…" @send="sendMessage($event, t.root.ts, t.root.channel)"></composer>
             </div>
+            <button v-if="threadsHasMore" class="sk-btn sk-threads-more" @click="loadThreads(true)">Load more threads</button>
         </div>
     </template>
 
