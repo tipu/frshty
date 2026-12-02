@@ -143,7 +143,9 @@ SECRET_RULE = (
     "Before you ask the operator for a password, a key or a token, run "
     "`python3 /app/scripts/secret.py` to list the secrets this instance holds, "
     "then `python3 /app/scripts/secret.py <name>` to print one. Ask only for a "
-    "secret that is not listed there, or for a one-time code. "
+    "secret that is not listed there, or for a one-time code. When you ask for "
+    "a password, a key or a token, set the question header to `Secret`: the "
+    "board then shows a masked field and stores the answer as [redacted]. "
 )
 TLDR_LONG_WORDS = 1200
 TLDR_RULE = (
@@ -1235,6 +1237,34 @@ def _question_keys(questions: list) -> set[str]:
     return keys
 
 
+_SECRET_QUESTION_RE = re.compile(
+    r"(?i)\b(?:secret|password|passphrase|passcode|api[ _-]?key|access[ _-]?key|"
+    r"private[ _-]?key|token|credentials?)\b")
+
+
+def is_secret_question(question: dict) -> bool:
+    """Whether a question asks the operator for a secret.
+
+    The board shows such a question a masked answer field, and the answer it
+    stores is PLACEHOLDER, because a login answer often holds a password that
+    no pattern in core.redact can tell from prose."""
+    if question.get("secret") is True:
+        return True
+    return bool(_SECRET_QUESTION_RE.search(
+        f"{question.get('header') or ''}\n{question.get('question') or ''}"))
+
+
+def holds_secret_question(pending: str) -> bool:
+    """Whether a held pending_question payload asks for a secret."""
+    try:
+        held = json.loads(pending or "")
+    except ValueError:
+        return False
+    questions = held.get("questions") if isinstance(held, dict) else None
+    return isinstance(questions, list) and any(
+        isinstance(q, dict) and is_secret_question(q) for q in questions)
+
+
 def is_duplicate_question(pending: str, questions: list) -> bool:
     """Whether every question in this ask is already unanswered on the board.
 
@@ -1267,7 +1297,8 @@ def record_question(session_id: str, tool_input: dict) -> str:
     questions = [q for q in questions if isinstance(q, dict) and (q.get("question") or "").strip()]
     if not questions:
         return ""
-    questions = redact.redact_json(questions)
+    questions = redact.redact_json([{**q, "secret": True} if is_secret_question(q) else q
+                                    for q in questions])
     now = _now()
     with db.tx() as c:
         run = c.execute(
@@ -2541,6 +2572,8 @@ def reply(item_id: int, text: str, question: str | None = None) -> dict:
         sent = tmux_send(run["tmux_key"], text)
     if not sent:
         return {"error": "tmux session gone"}
+    stored = (redact.PLACEHOLDER if holds_secret_question(item["pending_question"])
+              else redact.redact_secrets(text)[:500])
     with db.tx() as c:
         current = c.execute("SELECT state FROM work_items WHERE id = ?",
                             (item_id,)).fetchone()
@@ -2560,7 +2593,7 @@ def reply(item_id: int, text: str, question: str | None = None) -> dict:
         c.execute(
             "INSERT INTO work_events(work_item_id, work_run_id, kind, payload, created_at) "
             "VALUES (?, ?, 'operator_reply', ?, ?)",
-            (item_id, run["id"], db.dump_json({"text": redact.redact_secrets(text)[:500]}), now),
+            (item_id, run["id"], db.dump_json({"text": stored}), now),
         )
     return {"id": item_id, "action": "reply"}
 

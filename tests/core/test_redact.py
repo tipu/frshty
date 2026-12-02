@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from core.redact import PLACEHOLDER, redact_json, redact_secrets
@@ -28,6 +30,14 @@ PRIVATE_KEY = ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n"
     ('password: "hunter(42)"', "hunter(42)"),
     ("password: ab(c", "ab(c"),
     ("password: hunter(42)", "hunter(42)"),
+    ("someone@example.com Hunter2!x", "Hunter2!x"),
+    ("someone@example.com Hunter2!x that's the login", "Hunter2!x"),
+    ("login is someone@example.com / Hunter2!x", "Hunter2!x"),
+    ("someone@example.com//Correcthorse!", "Correcthorse!"),
+    ("someone@example.com\nHunter2!x", "Hunter2!x"),
+    ("someone@example.com:Hunter2", "Hunter2"),
+    ("someone@example.com\r\nHunter2!x", "Hunter2!x"),
+    ("first@example.com other2@example.com, Hunter2!x", "Hunter2!x"),
 ])
 def test_secret_values_are_replaced(text, secret):
     out = redact_secrets(text)
@@ -52,14 +62,33 @@ def test_key_and_surrounding_text_stay():
     "secretName: app-config",
     "Which password manager do you use?",
     "the AKIA prefix marks an access key id",
+    "write to someone@example.com about it",
+    "someone@example.com signed out since 2026-11-14",
+    "someone@example.com, 2026-11-14",
+    "someone@example.com Correcthorse",
+    "cc someone@example.com other2@example.com",
+    "git@github.com:org/repo1.git",
+    "git@github.com:repo1.git",
+    "git@host.example:repo12",
+    "someone@example.com 2026-11-14T12:30:00Z",
+    "see someone@example.com https://example.com/a1",
     "",
 ])
 def test_ordinary_text_is_left_alone(text):
     assert redact_secrets(text) == text
 
 
-def test_redaction_is_idempotent():
-    once = redact_secrets("password: Hunter2!x")
+def test_a_long_run_after_an_email_redacts_in_linear_time():
+    start = time.monotonic()
+    for sep in (":", " ", "/", "\n", ":a"):
+        redact_secrets("someone@example.com" + sep * 50000)
+    redact_secrets("a@b.com:" * 20000)
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.parametrize("text", ["password: Hunter2!x", "someone@example.com Hunter2!x"])
+def test_redaction_is_idempotent(text):
+    once = redact_secrets(text)
     assert redact_secrets(once) == once
 
 
