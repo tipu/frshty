@@ -8,6 +8,7 @@
 	const QUICK_REACTIONS = ['white_check_mark', 'eyes', 'raised_hands', '+1', 'joy'];
 	const SKIN_TONES = { 2: '1F3FB', 3: '1F3FC', 4: '1F3FD', 5: '1F3FE', 6: '1F3FF' };
 
+	const THREADS_PAGE = 10;
 	const SUGGEST_MAX = 8;
 	const SUGGEST_DELAY_MS = 120;
 	const SPECIAL_MENTIONS = [
@@ -231,7 +232,7 @@
 				const token = item.special ? `<!${item.id}>` : `<@${item.id}>`;
 				let label = '@' + item.label;
 				if (this.picked[label] && this.picked[label] !== token) label = `@${item.label} (${item.about || item.id})`;
-				if (this.picked[label] && this.picked[label] !== token) label = `@${item.label} (${item.id})`;
+				for (let n = 2; this.picked[label] && this.picked[label] !== token; n++) label = `@${item.label} (${item.about || item.id}) ${n}`;
 				this.picked[label] = token;
 				this.text = this.text.slice(0, sg.start) + label + ' ' + this.text.slice(end);
 				const caret = sg.start + label.length + 1;
@@ -735,11 +736,27 @@
 				const ws = this.ws;
 				const older = this.threadsView[this.threadsView.length - 1];
 				if (more && !older) return;
-				const params = { limit: 25 };
-				if (more) params.current_ts = older.root.latest_reply;
-				const r = await this.call('subscriptions.thread.getView', params);
-				if (!r.ok || ws !== this.ws) return;
-				const threads = (r.threads || []).map(t => {
+				const want = more ? 1 : Math.max(1, this.threadsView.length);
+				const raw = [];
+				let cursor = more ? older.root.latest_reply : '';
+				let hasMore = false;
+				do {
+					const params = { limit: THREADS_PAGE };
+					if (cursor) params.current_ts = cursor;
+					const r = await this.call('subscriptions.thread.getView', params);
+					if (!r.ok || ws !== this.ws) return;
+					const page = r.threads || [];
+					raw.push(...page);
+					hasMore = !!r.has_more && page.length > 0;
+					cursor = hasMore ? page[page.length - 1].root_msg.latest_reply : '';
+				} while (hasMore && raw.length < want);
+				const seen = new Set();
+				const threads = raw.filter(t => {
+					const k = t.root_msg.channel + '/' + t.root_msg.ts;
+					if (seen.has(k)) return false;
+					seen.add(k);
+					return true;
+				}).map(t => {
 					const root = t.root_msg;
 					const byTs = {};
 					for (const x of [...(t.latest_replies || []), ...(t.unread_replies || [])]) byTs[x.ts] = Object.assign(x, { channel: root.channel });
@@ -755,11 +772,8 @@
 				if (ws !== this.ws) return;
 				const key = t => t.root.channel + '/' + t.root.ts;
 				const fresh = new Set(threads.map(key));
-				const kept = this.threadsView.filter(t => !fresh.has(key(t)));
-				const merged = more ? kept.concat(threads)
-					: !r.has_more || !threads.length ? threads
-					: threads.concat(kept.filter(t => parseFloat(t.root.latest_reply) < parseFloat(threads[threads.length - 1].root.latest_reply)));
-				if (more || merged.length === threads.length) this.threadsHasMore = !!r.has_more;
+				const merged = more ? this.threadsView.filter(t => !fresh.has(key(t))).concat(threads) : threads;
+				this.threadsHasMore = hasMore;
 				if (JSON.stringify(merged) !== JSON.stringify(this.threadsView)) this.threadsView = merged;
 				this.loadUsers(this.usersIn(threads.flatMap(t => [t.root, ...t.replies])));
 				if (this.view !== 'threads' || document.hidden) return;
