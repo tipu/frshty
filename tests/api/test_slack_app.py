@@ -177,3 +177,48 @@ def test_the_file_proxy_does_not_follow_a_redirect_off_slack(client, monkeypatch
                    params={"url": "https://files.slack.com/files-pri/T1-F1/a.png"})
     assert r.status_code == 502
     assert seen == ["https://files.slack.com/files-pri/T1-F1/a.png"]
+
+
+def test_the_threads_view_passes_the_allowlist(client, calls):
+    seen, replies = calls
+    replies.append(json.dumps({"ok": True, "threads": [], "has_more": False}).encode())
+    r = client.post("/api/slack-app/vogaillabs/call/subscriptions.thread.getView", json={"limit": 25})
+    assert r.json()["threads"] == []
+    assert str(seen[0].url) == "https://vogaillabs.slack.com/api/subscriptions.thread.getView"
+
+
+def test_user_search_asks_the_edge_api_with_the_session(client, calls):
+    seen, replies = calls
+    replies.append(json.dumps({"ok": True, "results": [{"id": "U1", "name": "pat"}]}).encode())
+    r = client.post("/api/slack-app/vogaillabs/users/search", json={"team": "E123", "query": "pa"})
+    assert r.json() == {"ok": True, "results": [{"id": "U1", "name": "pat"}]}
+    req = seen[0]
+    assert str(req.url) == "https://edgeapi.slack.com/cache/E123/users/search"
+    assert req.headers["Cookie"] == "d=v; d-s=1"
+    body = json.loads(req.content)
+    assert body["token"] == "xoxc-v"
+    assert body["query"] == "pa"
+
+
+@pytest.mark.parametrize("team", ["", "../T1", "t123", "T1/x"])
+def test_user_search_refuses_a_bad_team_id(client, calls, team):
+    seen, _ = calls
+    r = client.post("/api/slack-app/vogaillabs/users/search", json={"team": team, "query": "a"})
+    assert r.status_code == 400
+    assert seen == []
+
+
+def test_user_search_for_an_unnamed_workspace_is_refused(client, calls):
+    seen, _ = calls
+    r = client.post("/api/slack-app/glepreaware/users/search", json={"team": "T1", "query": "a"})
+    assert r.status_code == 404
+    assert seen == []
+
+
+def test_a_failed_user_search_reaches_the_event_feed(client, monkeypatch):
+    emitted = []
+    monkeypatch.setattr(slack_app.log, "emit", lambda event, summary, **kw: emitted.append(event))
+    monkeypatch.setattr(slack_app, "_http", httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(500))))
+    r = client.post("/api/slack-app/vogaillabs/users/search", json={"team": "T1", "query": "a"})
+    assert r.status_code == 502
+    assert emitted == ["slack_app_error"]

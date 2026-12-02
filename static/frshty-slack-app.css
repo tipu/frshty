@@ -372,7 +372,24 @@ a:hover { text-decoration: underline; }
 .sk-edit-box textarea { width: 100%; min-height: 60px; border: 1px solid #868686; border-radius: 8px; padding: 8px; font: inherit; resize: vertical; }
 .sk-edit-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 
-.sk-composer { padding: 0 20px 20px; flex: none; }
+.sk-composer { padding: 0 20px 20px; flex: none; position: relative; }
+.sk-suggest { position: absolute; left: 20px; right: 20px; bottom: calc(100% - 14px); z-index: 6; background: #fff; border: 1px solid var(--sk-border); border-radius: 8px; padding: 6px 0; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12); max-height: 320px; overflow-y: auto; }
+.sk-suggest-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 14px; text-align: left; font-size: 14px; white-space: nowrap; }
+.sk-suggest-item.active { background: var(--sk-active); color: #fff; }
+.sk-suggest-item.active .sk-muted { color: rgba(255, 255, 255, 0.8); }
+.sk-suggest-ava { width: 20px; height: 20px; border-radius: 4px; flex: none; }
+.sk-suggest-at { display: inline-flex; align-items: center; justify-content: center; background: var(--sk-hover); color: var(--sk-muted); font-weight: 700; }
+.sk-suggest-about { overflow: hidden; text-overflow: ellipsis; }
+.sk-threads { background: #f8f8f8; padding: 16px 0; }
+.sk-thread-card { background: #fff; border: 1px solid var(--sk-border); border-radius: 8px; margin: 0 20px 16px; padding-top: 10px; }
+.sk-thread-card.unread { border-color: var(--sk-active); }
+.sk-thread-card .sk-composer { padding: 8px 20px 14px; }
+.sk-thread-card-head { display: flex; align-items: center; gap: 10px; padding: 0 20px 6px; }
+.sk-thread-card-ch { font-weight: 900; font-size: 15px; }
+.sk-thread-card-ch:hover { text-decoration: underline; }
+.sk-thread-new { background: var(--sk-red); color: #fff; font-size: 12px; font-weight: 700; border-radius: 9px; padding: 1px 8px; }
+.sk-thread-more { color: var(--sk-link); font-size: 13px; padding: 4px 20px 4px 68px; text-align: left; }
+.sk-thread-more:hover { text-decoration: underline; }
 .sk-compose-box { border: 1px solid #bbbabb; border-radius: 8px; background: #fff; }
 .sk-compose-box:focus-within { border-color: #868686; box-shadow: 0 0 0 1px rgba(29, 28, 29, 0.13); }
 .sk-compose-tools { display: flex; gap: 2px; padding: 4px 6px; background: #f8f8f8; border-radius: 8px 8px 0 0; }

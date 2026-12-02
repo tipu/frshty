@@ -55,6 +55,11 @@
         <a class="sk-menu-item" :href="team.url" target="_blank" rel="noopener">Open in Slack</a>
     </div>
     <div class="sk-side-scroll" v-if="signedIn">
+        <div class="sk-side-item" :class="{ active: view === 'threads', unread: threadCounts.has_unreads && view !== 'threads' }" @click="openThreads">
+            <span class="sk-ico">&#x1F4AC;&#xFE0E;</span>
+            <span class="sk-label">Threads</span>
+            <i v-if="threadCounts.mention_count && view !== 'threads'" class="sk-badge">{{ threadCounts.mention_count }}</i>
+        </div>
         <div class="sk-side-item" :class="{ active: view === 'search' }" v-if="searchResults" @click="view = 'search'">
             <span class="sk-ico">&#x2315;</span> Search results
         </div>
@@ -116,6 +121,30 @@
         </div>
     </template>
 
+    <template v-else-if="view === 'threads'">
+        <div class="sk-head">
+            <div class="sk-head-title">Threads</div>
+        </div>
+        <div class="sk-list sk-threads">
+            <div v-if="!threadsLoaded" class="sk-loading">Loading…</div>
+            <div v-else-if="!threadsView.length" class="sk-empty"><p>You have no threads yet.</p></div>
+            <div v-for="t in threadsView" :key="t.root.channel + t.root.ts" class="sk-thread-card" :class="{ unread: t.unread }">
+                <div class="sk-thread-card-head">
+                    <button class="sk-thread-card-ch" @click="openChannel(t.root.channel)">{{ threadTitle(t.root.channel) }}</button>
+                    <span v-if="t.unread" class="sk-thread-new">{{ t.unread }} new</span>
+                </div>
+                <message-row :m="t.root" :compact="false" :ctx="ctx" :thread="true"></message-row>
+                <button v-if="t.root.reply_count > t.replies.length" class="sk-thread-more" @click="openThread(t.root)">
+                    Show {{ t.root.reply_count - t.replies.length }} more {{ t.root.reply_count - t.replies.length === 1 ? 'reply' : 'replies' }}
+                </button>
+                <template v-for="(m, i) in t.replies" :key="m.ts">
+                    <message-row :m="m" :compact="i > 0 && compact(t.replies, i)" :ctx="ctx" :thread="true"></message-row>
+                </template>
+                <composer :ctx="ctx" :channel="t.root.channel" placeholder="Reply…" @send="sendMessage($event, t.root.ts, t.root.channel)"></composer>
+            </div>
+        </div>
+    </template>
+
     <template v-else-if="channel">
         <div class="sk-head">
             <button class="sk-head-title" @click.stop="channel.is_im ? openProfile(channel.user) : null">
@@ -142,7 +171,7 @@
                 <message-row :m="m" :compact="compact(messages, i)" :ctx="ctx" :thread="false"></message-row>
             </template>
         </div>
-        <composer :ctx="ctx" :placeholder="'Message ' + (channel.is_im || channel.is_mpim ? channelTitle(channel) : '#' + channelTitle(channel))"
+        <composer :ctx="ctx" :channel="channelId" :placeholder="'Message ' + (channel.is_im || channel.is_mpim ? channelTitle(channel) : '#' + channelTitle(channel))"
                   @send="sendMessage($event, '')"></composer>
     </template>
     <div v-else class="sk-empty"><p>{{ loadError || 'Loading…' }}</p></div>
@@ -151,7 +180,7 @@
 <section class="sk-pane" v-if="pane">
     <template v-if="pane === 'thread' && thread">
         <div class="sk-pane-head">
-            <div><b>Thread</b> <span class="sk-muted">{{ channel && !channel.is_im ? '#' + channelTitle(channel) : (channel ? channelTitle(channel) : '') }}</span></div>
+            <div><b>Thread</b> <span class="sk-muted">{{ threadTitle(thread.channel) }}</span></div>
             <button class="sk-icon-btn" @click="pane = ''">&#x2715;</button>
         </div>
         <div class="sk-list" ref="threadList">
@@ -160,8 +189,9 @@
                 <div v-if="i === 0 && threadMessages.length > 1" class="sk-reply-count"><span>{{ threadMessages.length - 1 }} {{ threadMessages.length === 2 ? 'reply' : 'replies' }}</span></div>
             </template>
         </div>
-        <composer :ctx="ctx" placeholder="Reply…" :broadcast="channel && !channel.is_im ? channelTitle(channel) : ''"
-                  @send="sendMessage($event, thread.ts)"></composer>
+        <composer :ctx="ctx" :channel="thread.channel" placeholder="Reply…"
+                  :broadcast="threadChannel && !threadChannel.is_im && !threadChannel.is_mpim ? channelTitle(threadChannel) : ''"
+                  @send="sendMessage($event, thread.ts, thread.channel)"></composer>
     </template>
     <template v-if="pane === 'profile' && profileUser">
         <div class="sk-pane-head">

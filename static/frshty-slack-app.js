@@ -8,6 +8,14 @@
 	const QUICK_REACTIONS = ['white_check_mark', 'eyes', 'raised_hands', '+1', 'joy'];
 	const SKIN_TONES = { 2: '1F3FB', 3: '1F3FC', 4: '1F3FD', 5: '1F3FE', 6: '1F3FF' };
 
+	const SUGGEST_MAX = 8;
+	const SUGGEST_DELAY_MS = 120;
+	const SPECIAL_MENTIONS = [
+		{ id: 'here', about: 'Notify every online member in this channel.' },
+		{ id: 'channel', about: 'Notify everyone in this channel.' },
+		{ id: 'everyone', about: 'Notify everyone in this workspace.' },
+	];
+
 	const EMOJI_URL = 'https://cdn.jsdelivr.net/npm/emojibase-data@15.3.2/en/shortcodes/iamcal.json';
 
 	let EMOJI = {};
@@ -49,6 +57,10 @@
 		const s = ['th', 'st', 'nd', 'rd'];
 		const v = n % 100;
 		return n + (s[(v - 20) % 10] || s[v] || s[0]);
+	}
+
+	function escapeRe(s) {
+		return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	}
 
 	function safeUrl(url) {
@@ -164,12 +176,71 @@
 	};
 
 	const Composer = {
-		props: ['ctx', 'placeholder', 'broadcast'],
+		props: ['ctx', 'placeholder', 'broadcast', 'channel'],
 		emits: ['send'],
 		data() {
-			return { text: '', alsoSend: false };
+			return { text: '', alsoSend: false, suggest: null, picked: {} };
 		},
 		methods: {
+			onInput() {
+				this.grow();
+				this.findMention();
+			},
+			findMention() {
+				const el = this.$refs.input;
+				const caret = el ? el.selectionStart : this.text.length;
+				const hit = this.text.slice(0, caret).match(/(^|\s)@([^\s@]{0,40})$/);
+				clearTimeout(this._suggestTimer);
+				if (!hit) { this.suggest = null; return; }
+				const query = hit[2];
+				const start = caret - query.length - 1;
+				const seq = (this._suggestSeq || 0) + 1;
+				this._suggestSeq = seq;
+				this._suggestTimer = setTimeout(async () => {
+					const items = await this.ctx.suggestPeople(query, this.channel);
+					if (seq !== this._suggestSeq) return;
+					this.suggest = items.length ? { start, end: caret, items, index: 0 } : null;
+				}, SUGGEST_DELAY_MS);
+			},
+			closeSuggest() {
+				this._suggestSeq = (this._suggestSeq || 0) + 1;
+				clearTimeout(this._suggestTimer);
+				this.suggest = null;
+			},
+			onKey(e) {
+				const sg = this.suggest;
+				if (sg && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+					e.preventDefault();
+					sg.index = (sg.index + (e.key === 'ArrowDown' ? 1 : sg.items.length - 1)) % sg.items.length;
+				} else if (sg && (e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
+					e.preventDefault();
+					this.choose(sg.items[sg.index]);
+				} else if (sg && e.key === 'Escape') {
+					e.stopPropagation();
+					this.closeSuggest();
+				} else if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+					e.preventDefault();
+					this.submit();
+				}
+			},
+			choose(item) {
+				const sg = this.suggest;
+				if (!sg || !item) return;
+				const label = '@' + item.label;
+				this.picked[label] = item.special ? `<!${item.id}>` : `<@${item.id}>`;
+				this.text = this.text.slice(0, sg.start) + label + ' ' + this.text.slice(sg.end);
+				const caret = sg.start + label.length + 1;
+				this.closeSuggest();
+				this.$nextTick(() => { const el = this.$refs.input; el.focus(); el.selectionStart = el.selectionEnd = caret; this.grow(); });
+			},
+			encode(text) {
+				const labels = Object.keys(this.picked).sort((a, b) => b.length - a.length);
+				let out = text;
+				for (const label of labels) {
+					out = out.replace(new RegExp(escapeRe(label) + '(?=$|[^\\w.\'-])', 'g'), this.picked[label]);
+				}
+				return out;
+			},
 			wrap(left, right) {
 				const el = this.$refs.input;
 				const a = el.selectionStart, b = el.selectionEnd;
@@ -179,8 +250,10 @@
 			submit() {
 				const text = this.text.trim();
 				if (!text) return;
-				this.$emit('send', { text, broadcast: this.alsoSend });
+				this.$emit('send', { text: this.encode(text), broadcast: this.alsoSend });
 				this.text = '';
+				this.picked = {};
+				this.closeSuggest();
 				this.alsoSend = false;
 				this.$nextTick(this.grow);
 			},
@@ -193,6 +266,16 @@
 		},
 		template: `
 		<div class="sk-composer">
+			<div class="sk-suggest" v-if="suggest" @mousedown.prevent>
+				<button v-for="(item, i) in suggest.items" :key="item.id" class="sk-suggest-item" :class="{ active: i === suggest.index }"
+						@mouseenter="suggest.index = i" @click.stop="choose(item)">
+					<span v-if="item.special" class="sk-suggest-ava sk-suggest-at">@</span>
+					<img v-else class="sk-suggest-ava" :src="ctx.avatar(item.id, 48)" alt="">
+					<b>{{ item.label }}</b>
+					<span v-if="!item.special" class="sk-presence-inline" :class="{ away: ctx.presence[item.id] !== 'active' }"></span>
+					<span class="sk-muted sk-suggest-about">{{ item.about }}</span>
+				</button>
+			</div>
 			<div class="sk-compose-box">
 				<div class="sk-compose-tools">
 					<button title="Bold" @click="wrap('*')"><b>B</b></button>
@@ -202,8 +285,8 @@
 					<button title="Code block" @click="wrap('\`\`\`')">&#x2630;&#xFE0E;</button>
 					<button title="Blockquote" @click="wrap('> ', '')">&#x275D;&#xFE0E;</button>
 				</div>
-				<textarea ref="input" v-model="text" rows="1" :placeholder="placeholder" @input="grow"
-						  @keydown.enter.exact.prevent="submit"></textarea>
+				<textarea ref="input" v-model="text" rows="1" :placeholder="placeholder" @input="onInput"
+						  @keydown="onKey" @blur="closeSuggest" @click="findMention"></textarea>
 				<div class="sk-compose-foot">
 					<label v-if="broadcast" class="sk-broadcast"><input type="checkbox" v-model="alsoSend"> Also send to #{{ broadcast }}</label>
 					<span v-else></span>
@@ -239,6 +322,11 @@
 				highlightTs: '',
 				thread: null,
 				threadMessages: [],
+				threadsView: [],
+				threadsLoaded: false,
+				threadCounts: {},
+				members: {},
+				people: {},
 				pane: '',
 				profileUser: null,
 				view: 'channel',
@@ -275,6 +363,9 @@
 			},
 			channel() {
 				return this.convs.find(c => c.id === this.channelId) || null;
+			},
+			threadChannel() {
+				return this.thread ? this.convs.find(c => c.id === this.thread.channel) || null : null;
 			},
 			channels() {
 				return this.convs.filter(c => !c.is_im && !c.is_mpim && !c.is_archived)
@@ -344,7 +435,7 @@
 			},
 
 			mentionTotal(counts) {
-				return [...(counts.channels || []), ...(counts.mpims || []), ...(counts.ims || [])]
+				return [...(counts.channels || []), ...(counts.mpims || []), ...(counts.ims || []), counts.threads || {}]
 					.reduce((n, c) => n + (c.mention_count || 0), 0);
 			},
 
@@ -354,7 +445,8 @@
 			},
 
 			setHash() {
-				const parts = [this.ws, this.channelId].concat(this.pane === 'thread' && this.thread ? [this.thread.ts] : []);
+				const parts = this.view === 'threads' ? [this.ws, 'threads']
+					: [this.ws, this.channelId].concat(this.pane === 'thread' && this.thread ? [this.thread.ts] : []);
 				const hash = '#/' + parts.map(encodeURIComponent).join('/');
 				if (location.hash !== hash) history.pushState(null, '', hash);
 			},
@@ -373,6 +465,7 @@
 					this.me = null; this.convs = []; this.counts = {};
 					this.users = {}; this.presence = {}; this.customEmoji = {};
 					this.channelId = ''; this.messages = []; this.pane = ''; this.thread = null;
+					this.threadsView = []; this.threadsLoaded = false; this.threadCounts = {}; this.members = {}; this.people = {};
 					this.searchResults = null; this.view = 'channel';
 					if (!entry.signed_in) { this.updateTitle(); return; }
 					const auth = await api(ws, 'auth.test');
@@ -381,10 +474,11 @@
 						this.loadError = `Signed out of this workspace (${auth.error}).`;
 						return;
 					}
-					this.me = { id: auth.user_id, team: auth.team_id };
+					this.me = { id: auth.user_id, team: auth.team_id, enterprise: auth.enterprise_id || '' };
 					await Promise.all([this.loadUsers([auth.user_id]), this.loadConversations(), this.loadCounts(), this.loadEmoji(), this.loadMyPresence()]);
 					this.loadDmPeople();
 				}
+				if (channel === 'threads') return this.openThreads();
 				const target = channel || this.storeGet('sk-ch-' + ws) || (this.channels.find(c => c.is_general) || this.channels[0] || {}).id;
 				if (target) await this.openChannel(target, threadTs);
 			},
@@ -422,6 +516,7 @@
 				const counts = {};
 				for (const c of [...(r.channels || []), ...(r.mpims || []), ...(r.ims || [])]) counts[c.id] = c;
 				this.counts = counts;
+				this.threadCounts = r.threads || {};
 				if (this.teams[this.ws]) this.teams[this.ws].mentions = this.mentionTotal(r);
 			},
 
@@ -554,7 +649,8 @@
 				if (r.ok) {
 					this.counts[this.channelId] = Object.assign({}, c || {}, { last_read: last.ts, has_unreads: false, mention_count: 0 });
 					if (this.teams[this.ws]) {
-						this.teams[this.ws].mentions = Object.values(this.counts).reduce((n, x) => n + (x.mention_count || 0), 0);
+						this.teams[this.ws].mentions = Object.values(this.counts).concat([this.threadCounts])
+							.reduce((n, x) => n + (x.mention_count || 0), 0);
 					}
 				}
 			},
@@ -578,10 +674,15 @@
 				this.markRead();
 			},
 
+			chOf(m) {
+				return m && typeof m.channel === 'string' && m.channel ? m.channel : this.channelId;
+			},
+
 			async openThread(m) {
-				this.thread = m;
+				const root = Object.assign({}, m, { channel: this.chOf(m) });
+				this.thread = root;
 				this.pane = 'thread';
-				this.threadMessages = m.text != null ? [m] : [];
+				this.threadMessages = m.text != null ? [root] : [];
 				this.setHash();
 				await this.refreshThread(true);
 			},
@@ -592,12 +693,13 @@
 				let cursor = '';
 				const all = [];
 				do {
-					const r = await api(this.ws, 'conversations.replies', { channel: this.channelId, ts: root.ts, limit: 200, cursor });
+					const r = await api(this.ws, 'conversations.replies', { channel: root.channel, ts: root.ts, limit: 200, cursor });
 					if (!r.ok) { if (scroll) this.say(`Slack conversations.replies: ${r.error}`); return; }
-					all.push(...r.messages);
+					all.push(...r.messages.map(x => Object.assign(x, { channel: root.channel })));
 					cursor = r.has_more ? (r.response_metadata || {}).next_cursor || '' : '';
 				} while (cursor);
 				if (this.thread !== root) return;
+				if (all.length) this.markThread(root.channel, all[0], all[all.length - 1].ts);
 				const el = this.$refs.threadList;
 				const stick = scroll || !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
 				if (JSON.stringify(all) === JSON.stringify(this.threadMessages)) return;
@@ -606,19 +708,123 @@
 				if (stick) this.$nextTick(() => { const t = this.$refs.threadList; if (t) t.scrollTop = t.scrollHeight; });
 			},
 
-			async sendMessage(draft, threadTs) {
-				const params = { channel: this.channelId, text: draft.text };
+			async markThread(channel, root, ts) {
+				if (!root.subscribed || parseFloat(root.last_read || 0) >= parseFloat(ts)) return;
+				const r = await api(this.ws, 'subscriptions.thread.mark', { channel, thread_ts: root.thread_ts || root.ts, ts, read: '1' });
+				if (!r.ok) { this.say(`Slack subscriptions.thread.mark: ${r.error}`); return; }
+				root.last_read = ts;
+				this.loadCounts();
+			},
+
+			async openThreads() {
+				this.view = 'threads';
+				this.menu = '';
+				if (this.pane === 'thread') this.pane = '';
+				this.setHash();
+				this.updateTitle();
+				await this.loadThreads();
+			},
+
+			async loadThreads() {
+				const ws = this.ws;
+				const r = await this.call('subscriptions.thread.getView', { limit: 25 });
+				if (!r.ok || ws !== this.ws) return;
+				const threads = (r.threads || []).map(t => {
+					const root = t.root_msg;
+					const byTs = {};
+					for (const x of [...(t.latest_replies || []), ...(t.unread_replies || [])]) byTs[x.ts] = Object.assign(x, { channel: root.channel });
+					const replies = Object.values(byTs).sort((a, b) => parseFloat(a.ts) - parseFloat(b.ts));
+					return { root, replies, unread: (t.unread_replies || []).length };
+				});
+				this.threadsLoaded = true;
+				const missing = [...new Set(threads.map(t => t.root.channel))].filter(id => !this.convs.find(c => c.id === id));
+				await this.pool(missing, async id => {
+					const info = await api(ws, 'conversations.info', { channel: id });
+					if (info.ok && ws === this.ws && !this.convs.find(c => c.id === id)) this.convs.push(info.channel);
+				});
+				if (ws !== this.ws) return;
+				if (JSON.stringify(threads) !== JSON.stringify(this.threadsView)) this.threadsView = threads;
+				this.loadUsers(this.usersIn(threads.flatMap(t => [t.root, ...t.replies])));
+				if (this.view !== 'threads' || document.hidden) return;
+				for (const t of threads) {
+					const last = t.replies[t.replies.length - 1];
+					if (t.unread && last) this.markThread(t.root.channel, t.root, last.ts);
+				}
+			},
+
+			threadTitle(id) {
+				const c = this.convs.find(x => x.id === id);
+				if (!c) return id;
+				return c.is_im || c.is_mpim ? this.channelTitle(c) : '#' + this.channelTitle(c);
+			},
+
+			async channelMembers(id) {
+				if (!id) return new Set();
+				if (!this.members[id]) {
+					const r = await api(this.ws, 'conversations.members', { channel: id, limit: 500 });
+					this.members[id] = new Set(r.ok ? r.members || [] : []);
+				}
+				return this.members[id];
+			},
+
+			async suggestPeople(query, channelId) {
+				const ws = this.ws;
+				const q = query.toLowerCase();
+				const c = this.convs.find(x => x.id === channelId);
+				const specials = c && !c.is_im && !c.is_mpim
+					? SPECIAL_MENTIONS.filter(x => x.id.startsWith(q)).map(x => ({ id: x.id, label: x.id, about: x.about, special: true }))
+					: [];
+				const team = this.me && (this.me.enterprise || this.me.team);
+				const [members, found] = await Promise.all([
+					this.channelMembers(channelId),
+					team ? fetch(`/api/slack-app/${encodeURIComponent(ws)}/users/search`, {
+						method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ team, query }),
+					}).then(r => r.json()).catch(e => ({ ok: false, error: String(e) })) : { ok: false },
+				]);
+				if (ws !== this.ws) return [];
+				if (found.ok) for (const u of found.results || []) this.people[u.id] = u;
+				const label = u => {
+					const p = u.profile || {};
+					return p.display_name || p.real_name || u.real_name || u.name || u.id;
+				};
+				const pool = {};
+				for (const u of Object.values(this.users).concat(Object.values(this.people))) {
+					if (u && u.id && !u.deleted && !u.is_bot && !pool[u.id]) pool[u.id] = u;
+				}
+				const score = u => {
+					const names = [label(u), (u.profile || {}).real_name, u.real_name, u.name].filter(Boolean).map(n => n.toLowerCase());
+					if (q && !names.some(n => n.includes(q))) return -1;
+					const prefix = !q || names.some(n => n.startsWith(q) || n.split(/\s+/).some(w => w.startsWith(q)));
+					return (members.has(u.id) ? 4 : 0) + (prefix ? 2 : 0) + (u.id in this.users ? 1 : 0);
+				};
+				const people = Object.values(pool).map(u => ({ u, s: score(u) })).filter(x => x.s >= 0)
+					.sort((a, b) => b.s - a.s || label(a.u).localeCompare(label(b.u)))
+					.slice(0, SUGGEST_MAX)
+					.map(({ u }) => {
+						const real = (u.profile || {}).real_name || u.real_name || '';
+						return { id: u.id, label: label(u), about: real === label(u) ? '' : real };
+					});
+				this.loadUsers(people.map(x => x.id));
+				this.loadPresence(people.map(x => x.id));
+				return people.concat(specials).slice(0, SUGGEST_MAX);
+			},
+
+			async sendMessage(draft, threadTs, channel) {
+				const target = channel || this.channelId;
+				const params = { channel: target, text: draft.text };
 				if (threadTs) params.thread_ts = threadTs;
 				if (threadTs && draft.broadcast) params.reply_broadcast = 'true';
 				const r = await this.call('chat.postMessage', params);
 				if (!r.ok) return;
-				if (threadTs) await this.refreshThread(true);
+				if (threadTs && this.thread && this.thread.ts === threadTs) await this.refreshThread(true);
+				if (this.view === 'threads') { await this.loadThreads(); return; }
+				if (target !== this.channelId) return;
 				await this.refreshChannel();
 				this.$nextTick(() => this.scrollToEnd());
 			},
 
 			async editMessage(m, text) {
-				const r = await this.call('chat.update', { channel: this.channelId, ts: m.ts, text });
+				const r = await this.call('chat.update', { channel: this.chOf(m), ts: m.ts, text });
 				if (!r.ok) return false;
 				m.text = r.text;
 				m.blocks = r.message && r.message.blocks;
@@ -628,10 +834,12 @@
 
 			async deleteMessage(m) {
 				if (!confirm('Are you sure you want to delete this message? This cannot be undone.')) return;
-				const r = await this.call('chat.delete', { channel: this.channelId, ts: m.ts });
+				const r = await this.call('chat.delete', { channel: this.chOf(m), ts: m.ts });
 				if (!r.ok) return;
 				this.messages = this.messages.filter(x => x.ts !== m.ts);
 				this.threadMessages = this.threadMessages.filter(x => x.ts !== m.ts);
+				this.threadsView = this.threadsView.filter(t => t.root.ts !== m.ts)
+					.map(t => Object.assign({}, t, { replies: t.replies.filter(x => x.ts !== m.ts) }));
 				if (this.thread && this.thread.ts === m.ts) this.pane = '';
 			},
 
@@ -652,7 +860,7 @@
 				if (!name) return;
 				const existing = (m.reactions || []).find(r => r.name === name);
 				const mine = existing && this.reacted(existing);
-				const r = await this.call(mine ? 'reactions.remove' : 'reactions.add', { channel: this.channelId, timestamp: m.ts, name });
+				const r = await this.call(mine ? 'reactions.remove' : 'reactions.add', { channel: this.chOf(m), timestamp: m.ts, name });
 				if (!r.ok) return;
 				const reactions = (m.reactions || []).map(x => Object.assign({}, x, { users: [...(x.users || [])] }));
 				let target = reactions.find(x => x.name === name);
@@ -782,6 +990,7 @@
 				const team = this.team;
 				const teamName = team ? team.name : this.ws;
 				const c = this.channel;
+				if (this.view === 'threads') { document.title = `Threads - ${teamName} - Slack`; return; }
 				if (!c) { document.title = `${teamName} - Slack`; return; }
 				const kind = c.is_im || c.is_mpim ? 'DM' : 'Channel';
 				document.title = `${this.channelTitle(c)} (${kind}) - ${teamName} - Slack`;
@@ -1079,7 +1288,11 @@
 			if (!pick) { this.signedIn = false; this.loadError = 'This frshty instance has no Slack workspace.'; return; }
 			await this.openWorkspace(pick, route.ws === pick ? route.channel : '', route.ws === pick ? route.thread : '');
 			setInterval(() => { this.refreshChannel(); this.refreshThread(false); }, POLL_MS);
-			setInterval(() => { if (this.signedIn && !document.hidden) this.loadCounts(); }, COUNTS_MS);
+			setInterval(() => {
+				if (!this.signedIn || document.hidden) return;
+				this.loadCounts();
+				if (this.view === 'threads') this.loadThreads();
+			}, COUNTS_MS);
 		},
 	});
 	app.component('message-row', MessageRow);
