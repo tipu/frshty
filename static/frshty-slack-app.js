@@ -772,7 +772,10 @@
 				if (ws !== this.ws) return;
 				const key = t => t.root.channel + '/' + t.root.ts;
 				const fresh = new Set(threads.map(key));
-				const merged = more ? this.threadsView.filter(t => !fresh.has(key(t))).concat(threads) : threads;
+				const kept = this.threadsView.filter(t => !fresh.has(key(t)));
+				const oldest = threads.length ? parseFloat(threads[threads.length - 1].root.latest_reply) : Infinity;
+				const merged = more ? kept.concat(threads)
+					: threads.concat(hasMore ? kept.filter(t => parseFloat(t.root.latest_reply) <= oldest) : []);
 				this.threadsHasMore = hasMore;
 				if (JSON.stringify(merged) !== JSON.stringify(this.threadsView)) this.threadsView = merged;
 				this.loadUsers(this.usersIn(threads.flatMap(t => [t.root, ...t.replies])));
