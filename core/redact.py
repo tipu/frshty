@@ -34,7 +34,7 @@ _EMAIL_SECRET_RE = re.compile(
     r"(?!" + _EMAIL + r")(?![^\s\"'`<>/]{0,128}/)"
     r"(?![^\s\"'`<>]{0,124}\.git(?![^\s\"'`<>]))(?!\d{4}-\d\d-\d\d)"
     r"(?=[^\s\"'`<>]{0,127}[A-Za-z])(?=[^\s\"'`<>]{0,127}[0-9!#$%^&*+=?~])"
-    r"([^\s\"'`<>]{6,128})(?![^\s\"'`<>])")
+    r"([^\s\"'`<>]{6,}+)")
 _CALL_RE = re.compile(r"[A-Za-z_][\w.]*\(\)?")
 _PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),

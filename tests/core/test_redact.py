@@ -38,6 +38,7 @@ PRIVATE_KEY = ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n"
     ("someone@example.com:Hunter2", "Hunter2"),
     ("someone@example.com\r\nHunter2!x", "Hunter2!x"),
     ("first@example.com other2@example.com, Hunter2!x", "Hunter2!x"),
+    ("someone@example.com a1" + "A" * 200, "a1" + "A" * 200),
 ])
 def test_secret_values_are_replaced(text, secret):
     out = redact_secrets(text)
@@ -83,6 +84,8 @@ def test_a_long_run_after_an_email_redacts_in_linear_time():
     for sep in (":", " ", "/", "\n", ":a"):
         redact_secrets("someone@example.com" + sep * 50000)
     redact_secrets("a@b.com:" * 20000)
+    redact_secrets("Zq@b.com:" * 20000)
+    redact_secrets("a@b.com " + "x" * 200 + "1" + " " + "a@b.com " * 20000)
     assert time.monotonic() - start < 2
 
 
