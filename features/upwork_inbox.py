@@ -681,7 +681,7 @@ def ingest(config: dict, instance_key: str = "", now: datetime | None = None,
                  links={"detail": "/upwork"}, meta={"error": str(e)[:400]})
         if isinstance(e, upwork_client.UpworkAuthError):
             auth_health.record_broken("upwork", str(e), instance_key, now,
-                                      covered_by=_outage_task(instance_key, "open"))
+                                      covered_by=_reader_task(instance_key))
         return counts
     # Read after the first call, which is what lifts the session the fallback
     # takes the operator's own user id from.
@@ -716,7 +716,7 @@ def ingest(config: dict, instance_key: str = "", now: datetime | None = None,
                                                         "error": str(e)[:400]})
             if isinstance(e, upwork_client.UpworkAuthError):
                 auth_health.record_broken("upwork", str(e), instance_key, now,
-                                          covered_by=_outage_task(instance_key, "open"))
+                                          covered_by=_reader_task(instance_key))
             return counts
         fresh: list[dict] = []
         with db.tx() as c:
@@ -1340,6 +1340,16 @@ def _outage_task(instance_key: str, field: str) -> int | None:
         return int(held) if held is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _reader_task(instance_key: str) -> int | None:
+    """The reader-outage task the board still shows for this instance: the
+    one of the outage now in progress, or the last one while it is open."""
+    held = _outage_task(instance_key, "open")
+    if held is not None:
+        return held
+    last = _outage_task(instance_key, "last")
+    return last if last is not None and _task_open(last) else None
 
 
 def _forget_alert(instance_key: str) -> None:

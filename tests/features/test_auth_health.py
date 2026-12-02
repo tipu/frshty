@@ -314,3 +314,18 @@ def test_a_reader_task_opened_first_is_adopted_by_the_sign_in_row():
                      rooms_error=upwork_client.UpworkAuthError("logged out"))
     assert [r["id"] for r in _proposals()] == [reader[0]["id"]]
     assert _row("upwork")["work_item_id"] == reader[0]["id"]
+
+
+def test_a_reader_task_left_open_by_an_ended_outage_is_adopted():
+    _upwork_scan(NOW, rooms_error=RuntimeError("connect ECONNREFUSED"))
+    reader = _proposals()
+    assert len(reader) == 1
+    with patch.object(upwork_client, "rooms", return_value={"rooms": []}), \
+            patch.object(upwork_inbox, "run_haiku"):
+        upwork_inbox.check({"features": {"upwork": True}, "upwork": {"unreachable_scans": 1}},
+                           instance_key="personal", now=NOW + timedelta(minutes=10))
+    for minutes in (20, 30, 40, 50):
+        _upwork_scan(NOW + timedelta(minutes=minutes),
+                     rooms_error=upwork_client.UpworkAuthError("logged out"))
+    assert [r["id"] for r in _proposals()] == [reader[0]["id"]]
+    assert _row("upwork")["work_item_id"] == reader[0]["id"]
