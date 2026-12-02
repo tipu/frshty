@@ -30,6 +30,7 @@ PROPOSAL_THRESHOLD = 2
 RETRY_EVENT_SUFFIXES = ("_failed", "_error")
 LOOP_EVENT = "loop_detected"
 LOOP_CHECK_ERROR = "loop_check_error"
+LOOP_ITEM_FILE_ERROR = "loop_item_file_error"
 
 _FINISHED = ("ok", "failed", "partial", "skipped")
 _FAILED = ("failed", "partial")

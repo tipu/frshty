@@ -182,7 +182,7 @@ def test_a_push_that_fails_the_same_way_every_scan_is_one_retry_loop(pool):
     found = _loop_events()
     assert len(found) == 1
     assert found[0]["meta"] == {"loop": "retry", "event": "ticket_pr_comment_push_failed",
-                                "ticket": "T-1", "count": N}
+                                "ticket": "T-1", "count": N, "blocked": False}
     for i in range(N):
         _push_failed("T-1", f"{i:07x}c3")
     assert len(_loop_events()) == 1
