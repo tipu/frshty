@@ -282,10 +282,11 @@ def test_billcom_list_invoices_sends_customer_filter(fresh_db, tmp_path):
         def __init__(self, *a, **kw): pass
         async def __aenter__(self): return self
         async def __aexit__(self, *a): return None
-        async def get(self, url, headers=None, params=None):
+        async def request(self, method, url, headers=None, params=None):
             captured["url"] = url
             captured["params"] = params or {}
             resp = MagicMock()
+            resp.status_code = 200
             resp.raise_for_status = MagicMock()
             resp.json = MagicMock(return_value=[])
             return resp

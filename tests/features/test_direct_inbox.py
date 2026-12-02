@@ -59,7 +59,7 @@ def _text(direction, minutes_ago, participant="Bob", text="are you free?"):
 
 def _run(config=None, emails=None, gvoice=None, judge=None, now=NOW):
     config = config if config is not None else _config()
-    gmail_out = json.dumps({"threads": emails or []})
+    gmail_out = json.dumps({"gmail_error": "", "threads": emails or []})
     gvoice_result = gvoice if gvoice is not None else _texts()
     judge_out = json.dumps(judge) if judge is not None else None
     with patch.object(di, "run_agentic", return_value=gmail_out) as agent, \
@@ -87,7 +87,7 @@ def test_an_email_that_waits_opens_one_proposal():
 
 
 def test_the_gmail_run_may_only_read():
-    with patch.object(di, "run_agentic", return_value='{"threads": []}') as agent:
+    with patch.object(di, "run_agentic", return_value='{"gmail_error": "", "threads": []}') as agent:
         di.read_emails(_config(), "personal", NOW)
     kwargs = agent.call_args.kwargs
     assert all(t.startswith("mcp__claude_ai_Gmail__") for t in kwargs["tools"])
@@ -165,7 +165,7 @@ def test_a_text_already_judged_is_not_judged_again():
 
 
 def test_a_missing_gvoice_is_reported_and_email_still_runs():
-    with patch.object(di, "run_agentic", return_value=json.dumps({"threads": [_email()]})), \
+    with patch.object(di, "run_agentic", return_value=json.dumps({"gmail_error": "", "threads": [_email()]})), \
             patch.object(di.subprocess, "run", side_effect=FileNotFoundError), \
             patch.object(di.log, "emit") as emit:
         report = di.check(_config(), instance_key="personal", now=NOW)
@@ -322,7 +322,7 @@ def test_a_text_key_holds_when_the_threads_move():
 
 
 def test_a_gvoice_that_cannot_start_keeps_the_email_verdicts():
-    with patch.object(di, "run_agentic", return_value=json.dumps({"threads": [_email()]})), \
+    with patch.object(di, "run_agentic", return_value=json.dumps({"gmail_error": "", "threads": [_email()]})), \
             patch.object(di.subprocess, "run", side_effect=PermissionError("denied")):
         report = di.check(_config(), instance_key="personal", now=NOW)
     assert report["proposed"] == 1

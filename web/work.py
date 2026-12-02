@@ -13,7 +13,7 @@ import core.db as db
 import core.log as log
 import core.state as state
 import core.terminal as terminal
-from services import (disk_usage, work_artifacts, work_debrief, work_explain,
+from services import (auth_health, disk_usage, work_artifacts, work_debrief, work_explain,
                       work_launch, work_peers, work_store, work_tickets,
                       work_worktree)
 from web.pages import _template
@@ -291,6 +291,11 @@ def api_work_items(q: str = "", projects: str = "", done_page: int = 1, archive:
             "projects": work_launch.project_entries(),
             "agents": list(terminal.AGENTS),
             "slack_available": work_launch.slack_available()}
+
+
+@router.get("/api/work/auth_health")
+def api_work_auth_health():
+    return {"rows": auth_health.rows()}
 
 
 @router.get("/api/work/disk")
