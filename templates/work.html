@@ -104,6 +104,26 @@
     <div class="ln-small ln-muted">Suggestions only. frshty deletes nothing from this list. Scanned {{ d.scanned_at }}.</div>
   </details>
 
+  <details class="ln-banner wdisk wauth" :class="{ 'ln-banner-warn': a.broken }" :open="a.broken > 0" v-for="a in authShown" :key="'auth-' + a.peer">
+    <summary>
+      <span class="ln-banner-icon" v-if="a.broken">⚠</span>
+      <b>Sign-ins on {{ hostName(a.peer) }}:</b>
+      <span v-if="a.broken">{{ a.broken }} of {{ a.rows.length }} broken.</span>
+      <span v-else>all {{ a.rows.length }} work.</span>
+    </summary>
+    <table class="wdisk-list">
+      <tr v-for="r in a.rows" :key="r.instance_key + '/' + r.integration">
+        <td><b>{{ r.label }}</b> <span class="ln-muted">{{ r.instance_key }}</span></td>
+        <td :style="r.state === 'broken' ? 'color:var(--ln-red)' : 'color:var(--ln-green)'">{{ r.state === 'broken' ? 'broken since ' + r.broken_since : 'ok' }}</td>
+        <td class="ln-mono">{{ r.state === 'broken' ? r.last_error : 'last ok ' + (r.last_ok_at || '') }}</td>
+        <td>{{ r.fix }}</td>
+        <td>
+          <a v-if="r.work_item_id" :href="taskHref({ id: r.work_item_id, peer: a.peer })">#{{ r.work_item_id }}</a>
+        </td>
+      </tr>
+    </table>
+  </details>
+
   <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center" v-if="filterProjects.length">
     <span class="ln-hint">project</span>
     <span v-for="k in filterProjects" :key="k" class="ln-chipsel" :class="{ on: projectFilter.includes(k) }"
@@ -359,7 +379,7 @@ frshtyApp({
       intakeRepo: "",
       intakeTray: PasteImages.tray(), fupTray: {},
       intakeAgent: localStorage.getItem("workAgent") || "claude",
-      diskReports: {},
+      diskReports: {}, authReports: {},
       connError: "", replyText: {}, sumOpen: {}, approveBusy: {}, propText: {}, explainText: {}, explainBusy: {}, linkmap: null, threads: [], todos: [], todoText: "", todoError: "", favorites: [], favoritesError: "",
       fupOpen: {}, fupText: {}, fupBusy: {}, fupError: {}, fupLaunched: {},
       peers: [], peerMeta: {}, peerErrors: {}, peerLinkmaps: {},
@@ -376,6 +396,12 @@ frshtyApp({
       if (this.view !== "board") return [];
       return this.hosts().map(h => this.diskReports[h])
         .filter(d => d && (d.high || (d.suggestions || []).length));
+    },
+    authShown() {
+      if (this.view !== "board") return [];
+      return this.hosts().map(h => this.authReports[h])
+        .filter(a => a && a.rows.length)
+        .map(a => Object.assign({}, a, { broken: a.rows.filter(r => r.state === "broken").length }));
     },
     visibleGroups() {
       if (this.view !== "archive") return this.groupOrder;
@@ -629,6 +655,17 @@ frshtyApp({
           this.diskReports[key] = Object.assign(await r.json(), { peer: key });
         } catch (e) {
           delete this.diskReports[key];
+        }
+      }));
+    },
+    async loadAuth() {
+      await Promise.all(this.hosts().map(async key => {
+        try {
+          const r = await fetch(this.apiUrl(key, "/api/work/auth_health"));
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          this.authReports[key] = Object.assign(await r.json(), { peer: key });
+        } catch (e) {
+          delete this.authReports[key];
         }
       }));
     },
@@ -1033,8 +1070,9 @@ frshtyApp({
     const b = document.getElementById("boot-error");
     if (b) b.remove();
     Promise.all([this.loadConfig(), this.loadPeers()]).then(() => {
-      this.loadLinkmap(); this.refresh(); this.loadThreads(); this.loadTodos(); this.loadFavorites(); this.loadDisk();
+      this.loadLinkmap(); this.refresh(); this.loadThreads(); this.loadTodos(); this.loadFavorites(); this.loadDisk(); this.loadAuth();
       setInterval(() => this.loadDisk(), 600000);
+      setInterval(() => this.loadAuth(), 60000);
       setInterval(() => { this.refresh(); this.loadThreads(); }, 15000);
     });
   },

@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import core.log as log
+from services import auth_health
 
 PEERS_PATH = Path(__file__).parent.parent / "config" / "peers.toml"
 ALLOWED_PREFIX = "api/work/"
@@ -112,6 +113,7 @@ async def request(key: str, method: str, path: str, params: dict | None = None,
         await run_in_threadpool(log.emit, "work_peer_unreachable",
                                 f"{method.upper()} {url} failed: {reason}",
                                 meta={"peer": key, "path": path, "url": url})
+        await run_in_threadpool(auth_health.record_broken, f"peer:{key}", message)
         return 502, {"error": message}
     try:
         payload = resp.json()
@@ -121,7 +123,13 @@ async def request(key: str, method: str, path: str, params: dict | None = None,
         await run_in_threadpool(log.emit, "work_peer_bad_response", f"{method.upper()} {url}: {message}",
                                 meta={"peer": key, "path": path, "url": url,
                                       "status": resp.status_code})
+        await run_in_threadpool(auth_health.record_broken, f"peer:{key}", message)
         return 502, {"error": message}
+    if resp.status_code >= 500:
+        await run_in_threadpool(auth_health.record_broken, f"peer:{key}",
+                                f"peer '{key}' answered {resp.status_code}")
+    else:
+        await run_in_threadpool(auth_health.record_ok, f"peer:{key}")
     if not isinstance(payload, dict):
         payload = {"data": payload}
     return resp.status_code, payload

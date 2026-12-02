@@ -51,7 +51,7 @@ import core.log as log
 import core.state as state
 import core.upwork_client as upwork_client
 from core.claude_runner import parse_structured, run_haiku, strict_object
-from services import work_launch, work_store
+from services import auth_health, work_launch, work_store
 
 UPWORK_TAG = "upwork"
 STATE_MODULE = "upwork_inbox"
@@ -679,6 +679,9 @@ def ingest(config: dict, instance_key: str = "", now: datetime | None = None,
                  f"[{instance_key}] the Upwork inbox could not be read:"
                  f" {type(e).__name__}: {e}",
                  links={"detail": "/upwork"}, meta={"error": str(e)[:400]})
+        if isinstance(e, upwork_client.UpworkAuthError):
+            auth_health.record_broken("upwork", str(e), instance_key, now,
+                                      covered_by=_reader_task(instance_key))
         return counts
     # Read after the first call, which is what lifts the session the fallback
     # takes the operator's own user id from.
@@ -711,6 +714,9 @@ def ingest(config: dict, instance_key: str = "", now: datetime | None = None,
                      f" not be read: {type(e).__name__}: {e}",
                      links={"detail": "/upwork"}, meta={"room_id": room_id,
                                                         "error": str(e)[:400]})
+            if isinstance(e, upwork_client.UpworkAuthError):
+                auth_health.record_broken("upwork", str(e), instance_key, now,
+                                          covered_by=_reader_task(instance_key))
             return counts
         fresh: list[dict] = []
         with db.tx() as c:
@@ -1336,6 +1342,16 @@ def _outage_task(instance_key: str, field: str) -> int | None:
         return None
 
 
+def _reader_task(instance_key: str) -> int | None:
+    """The reader-outage task the board still shows for this instance: the
+    one of the outage now in progress, or the last one while it is open."""
+    held = _outage_task(instance_key, "open")
+    if held is not None:
+        return held
+    last = _outage_task(instance_key, "last")
+    return last if last is not None and _task_open(last) else None
+
+
 def _forget_alert(instance_key: str) -> None:
     """Close the record of the outage that has just ended.
 
@@ -1414,13 +1430,19 @@ def _report_outage(config: dict, instance_key: str, error: str,
     One failed scan is not news. A browser that is restarting, a token lifted
     while the page was still loading and a network blip all cost a scan and
     fix themselves before the next one. A run of them does not fix itself, and
-    every hour of it is an hour of client messages nobody has read."""
+    every hour of it is an hour of client messages nobody has read. While
+    services.auth_health holds the Upwork sign-in as broken, its one task
+    covers the outage: any other failure keeps that outage running there, and
+    no second task opens here."""
     threshold = int(_settings(config).get("unreachable_scans",
                                           DEFAULT_UNREACHABLE_SCANS))
     runs = 1 + _unreachable_runs(instance_key,
                                  max(UNREACHABLE_RUNS_READ, threshold))
     report["failed_scans"] = runs
-    if threshold > 0 and runs >= threshold:
+    if auth_health.is_broken("upwork", instance_key):
+        if not error.startswith(upwork_client.UpworkAuthError.__name__):
+            auth_health.record_broken("upwork", error, instance_key, now)
+    elif threshold > 0 and runs >= threshold:
         item_id = _raise_alert(instance_key, runs, error, now)
         if item_id is not None:
             report["alerted"] = item_id
@@ -1466,6 +1488,7 @@ def check(config: dict, instance_key: str = "",
         return _report_outage(config, instance_key, extra.get("error", ""),
                               now, report)
     _forget_alert(instance_key)
+    auth_health.record_ok("upwork", instance_key, now)
     return report
 
 

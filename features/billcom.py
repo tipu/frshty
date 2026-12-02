@@ -6,6 +6,7 @@ from datetime import date
 import httpx
 
 from core import external_log
+from services import auth_health
 
 MONTHS = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
@@ -22,6 +23,7 @@ _RANGE_CROSS_RE = re.compile(rf"({_MONTH_PAT})\s+(\d{{1,2}})\s*[-–]\s*({_MONTH
 BASE = "https://gateway.prod.bill.com/connect/v3"
 PDF_SERVLET = "https://api.bill.com/Invoice2PdfServlet"
 SESSION_TTL = 1800
+LOGIN_REFUSED = (400, 401, 403)
 
 _session_id = None
 _session_ts = 0
@@ -79,6 +81,8 @@ async def _get_session() -> str:
             "organizationId": os.environ.get("BILLCOM_ORG_ID", ""),
             "devKey": os.environ.get("BILLCOM_DEV_KEY", ""),
         })
+        if r.status_code in LOGIN_REFUSED:
+            auth_health.record_broken("billcom", f"login answered {r.status_code}: {r.text[:300]}")
         r.raise_for_status()
         _session_id = r.json()["sessionId"]
         _session_ts = time.time()
@@ -90,53 +94,63 @@ async def _headers() -> dict:
     return {"devKey": os.environ.get("BILLCOM_DEV_KEY", ""), "sessionId": sid, "Content-Type": "application/json"}
 
 
+async def _send(method: str, url: str, timeout: int = 30, pdf: bool = False,
+                **kwargs) -> httpx.Response:
+    """One call with the held session. Bill.com can end a session before
+    SESSION_TTL, so a 401 drops it and the call runs once more on a fresh
+    login. A 401 on the fresh login means the sign-in itself is gone."""
+    global _session_id
+    for attempt in range(2):
+        h = await _headers()
+        if pdf:
+            h = {"devKey": h["devKey"], "sessionId": h["sessionId"]}
+        async with external_log.aclient("billcom", timeout=timeout, follow_redirects=pdf) as c:
+            r = await c.request(method, url, headers=h, **kwargs)
+        if r.status_code != 401:
+            break
+        _session_id = None
+        if attempt:
+            auth_health.record_broken("billcom", f"{method} {url} answered 401 on a fresh login")
+    r.raise_for_status()
+    auth_health.record_ok("billcom")
+    return r
+
+
 async def create_invoice(customer_id: str, invoice_number: str, due_date: str, line_items: list) -> dict:
-    h = await _headers()
-    async with external_log.aclient("billcom", timeout=30) as c:
-        r = await c.post(f"{BASE}/invoices", headers=h, json={
-            "customer": {"id": customer_id},
-            "invoiceNumber": invoice_number,
-            "dueDate": due_date,
-            "invoiceLineItems": line_items,
-            "processingOptions": {"sendEmail": False},
-        })
-        r.raise_for_status()
-        return r.json()
+    r = await _send("POST", f"{BASE}/invoices", json={
+        "customer": {"id": customer_id},
+        "invoiceNumber": invoice_number,
+        "dueDate": due_date,
+        "invoiceLineItems": line_items,
+        "processingOptions": {"sendEmail": False},
+    })
+    return r.json()
 
 
 async def replace_invoice(invoice_id: str, customer_id: str, invoice_number: str, invoice_date: str,
                           due_date: str, line_items: list) -> dict:
-    h = await _headers()
-    async with external_log.aclient("billcom", timeout=30) as c:
-        r = await c.put(f"{BASE}/invoices/{invoice_id}", headers=h, json={
-            "customer": {"id": customer_id},
-            "invoiceNumber": invoice_number,
-            "invoiceDate": invoice_date,
-            "dueDate": due_date,
-            "invoiceLineItems": line_items,
-            "processingOptions": {"sendEmail": False},
-        })
-        r.raise_for_status()
-        return r.json()
+    r = await _send("PUT", f"{BASE}/invoices/{invoice_id}", json={
+        "customer": {"id": customer_id},
+        "invoiceNumber": invoice_number,
+        "invoiceDate": invoice_date,
+        "dueDate": due_date,
+        "invoiceLineItems": line_items,
+        "processingOptions": {"sendEmail": False},
+    })
+    return r.json()
 
 
 async def list_invoices(max_results: int = 100, customer_id: str | None = None) -> dict | list:
-    h = await _headers()
     params: dict = {"max": max_results}
     if customer_id:
         params["filters"] = f"customerId:eq:{customer_id}"
-    async with external_log.aclient("billcom", timeout=30) as c:
-        r = await c.get(f"{BASE}/invoices", headers=h, params=params)
-        r.raise_for_status()
-        return r.json()
+    r = await _send("GET", f"{BASE}/invoices", params=params)
+    return r.json()
 
 
 async def get_invoice(invoice_id: str) -> dict:
-    h = await _headers()
-    async with external_log.aclient("billcom", timeout=30) as c:
-        r = await c.get(f"{BASE}/invoices/{invoice_id}", headers=h)
-        r.raise_for_status()
-        return r.json()
+    r = await _send("GET", f"{BASE}/invoices/{invoice_id}")
+    return r.json()
 
 
 async def get_invoice_pdf(invoice_id: str) -> bytes:
@@ -144,18 +158,11 @@ async def get_invoice_pdf(invoice_id: str) -> bytes:
     only exposes a PDF once BILL has sent the invoice (invoicePdfId stays all
     zeros on drafts), while this servlet renders drafts too and accepts the
     v3 gateway session."""
-    h = await _headers()
-    async with external_log.aclient("billcom", timeout=60, follow_redirects=True) as c:
-        r = await c.get(PDF_SERVLET,
-                        headers={"devKey": h["devKey"], "sessionId": h["sessionId"]},
-                        params={"Id": invoice_id, "PresentationType": "PDF"})
-        r.raise_for_status()
-        return r.content
+    r = await _send("GET", PDF_SERVLET, timeout=60, pdf=True,
+                    params={"Id": invoice_id, "PresentationType": "PDF"})
+    return r.content
 
 
 async def list_customers(max_results: int = 100) -> dict | list:
-    h = await _headers()
-    async with external_log.aclient("billcom", timeout=30) as c:
-        r = await c.get(f"{BASE}/customers", headers=h, params={"max": max_results})
-        r.raise_for_status()
-        return r.json()
+    r = await _send("GET", f"{BASE}/customers", params={"max": max_results})
+    return r.json()
