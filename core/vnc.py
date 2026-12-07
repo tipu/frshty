@@ -247,7 +247,11 @@ async def relay(websocket: WebSocket, display: str, extra_auth: list[Path] = ())
             parent.close()
         else:
             writer.close()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        if tasks:
+            await asyncio.wait(tasks)
+        for t in tasks:
+            if not t.cancelled():
+                t.exception()
         await proc.wait()
         if (websocket.application_state == WebSocketState.CONNECTED
                 and websocket.client_state == WebSocketState.CONNECTED):
