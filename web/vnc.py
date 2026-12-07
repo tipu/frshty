@@ -14,7 +14,7 @@ router = APIRouter()
 
 def _state_auth_files() -> list[Path]:
     state_dir = active_config().get("_state_dir")
-    return sorted(Path(state_dir).glob("*/xauth")) if state_dir else []
+    return sorted(Path(state_dir).parent.glob("*/xauth")) if state_dir else []
 
 
 @router.get("/vnc", response_class=HTMLResponse)
