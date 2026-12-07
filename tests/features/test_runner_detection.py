@@ -31,7 +31,14 @@ class TestPackageJson:
         _write(tmp_path / "pnpm-lock.yaml", "lockfileVersion: '6.0'\n")
         cmd, env = _detect_runner(tmp_path, ci_env=False)
         assert cmd == ["pnpm", "run", "test"]
-        assert env == {}
+        assert env == {"pnpm_config_verify_deps_before_run": "false"}
+
+    def test_pnpm_skips_dependency_check_before_script(self, tmp_path):
+        _write(tmp_path / "package.json",
+               json.dumps({"scripts": {"test": "vitest run"}}))
+        _write(tmp_path / "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+        _, env = _detect_runner(tmp_path)
+        assert env == {"CI": "true", "pnpm_config_verify_deps_before_run": "false"}
 
     def test_ci_env_enabled_config_default_and_off(self):
         assert ci_env_enabled({"workspace": {}}) is True
