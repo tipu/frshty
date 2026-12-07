@@ -1,0 +1,31 @@
+from fastapi import APIRouter
+from fastapi.responses import HTMLResponse
+from starlette.websockets import WebSocket
+
+import core.vnc as vnc
+from web.pages import _template
+from web.sandbox import origin_is_opaque
+from web.state import host_is_disabled
+
+router = APIRouter()
+
+
+@router.get("/vnc", response_class=HTMLResponse)
+def vnc_page():
+    return _template("vnc.html")
+
+
+@router.get("/api/vnc/displays")
+def api_vnc_displays():
+    return {"displays": vnc.displays(), "x11vnc": vnc.x11vnc_bin() is not None}
+
+
+@router.websocket("/ws/vnc/{display}")
+async def ws_vnc(websocket: WebSocket, display: str):
+    if origin_is_opaque(websocket.headers.get("origin", "")):
+        await websocket.close(code=1008, reason="opaque origin")
+        return
+    if host_is_disabled(websocket.headers.get("host")):
+        await websocket.close(code=1011, reason="instance disabled")
+        return
+    await vnc.relay(websocket, display)

@@ -38,6 +38,7 @@ from web.reviews import router as _reviews_router
 from web.tickets import router as _tickets_router
 from web.usage import router as _usage_router
 from web.work import router as _work_router
+from web.vnc import router as _vnc_router
 
 
 if len(sys.argv) >= 2 and Path(sys.argv[1]).is_file():
@@ -78,6 +79,7 @@ app.include_router(_reviews_router)
 app.include_router(_tickets_router)
 app.include_router(_usage_router)
 app.include_router(_work_router)
+app.include_router(_vnc_router)
 
 
 def main():

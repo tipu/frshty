@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VNC — frshty</title>
+<style>
+html, body { margin: 0; height: 100%; background: #0a0a0f; }
+body { display: flex; flex-direction: column; }
+#bar { flex: none; box-sizing: border-box; height: 34px; display: flex; align-items: center; gap: 12px;
+       padding: 0 14px; background: #0d0d13; border-bottom: 1px solid #2a2a35;
+       font: 12px/1 system-ui, sans-serif; color: #777; }
+#bar a { color: #93c5fd; text-decoration: none; white-space: nowrap; }
+#bar select, #bar button { font: inherit; background: #16161f; color: #d5d5dc; border: 1px solid #2a2a35;
+       border-radius: 4px; padding: 3px 6px; }
+#bar label { display: flex; align-items: center; gap: 4px; }
+#status { color: #d5d5dc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#screen { flex: 1; min-height: 0; overflow: hidden; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <a href="/">← frshty</a>
+  <select id="display" aria-label="X display"></select>
+  <button id="connect" type="button">Connect</button>
+  <label><input id="viewonly" type="checkbox"> view only</label>
+  <span id="status">loading displays…</span>
+</div>
+<div id="screen"></div>
+<script type="module">
+import RFB from "/static/vendor/novnc/core/rfb.js";
+
+const select = document.getElementById("display");
+const status = document.getElementById("status");
+const viewOnly = document.getElementById("viewonly");
+const screen = document.getElementById("screen");
+let rfb = null;
+
+function setStatus(text) { status.textContent = text; }
+
+function connect() {
+  const display = select.value;
+  if (!display) return;
+  if (rfb) { rfb.disconnect(); rfb = null; }
+  const url = new URL(location.href);
+  url.searchParams.set("display", display);
+  history.replaceState(null, "", url);
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const target = `${scheme}://${location.host}/ws/vnc/${encodeURIComponent(display)}`;
+  setStatus(`connecting to ${display}…`);
+  const r = new RFB(screen, target);
+  r.scaleViewport = true;
+  r.viewOnly = viewOnly.checked;
+  r.addEventListener("connect", () => setStatus(`connected to ${display}`));
+  r.addEventListener("disconnect", (e) => {
+    if (rfb === r) rfb = null;
+    setStatus(e.detail.clean ? `disconnected from ${display}` : `connection to ${display} failed`);
+  });
+  rfb = r;
+}
+
+viewOnly.addEventListener("change", () => { if (rfb) rfb.viewOnly = viewOnly.checked; });
+document.getElementById("connect").addEventListener("click", connect);
+
+const res = await fetch("/api/vnc/displays");
+const data = await res.json();
+for (const d of data.displays) select.add(new Option(d, d));
+if (!data.x11vnc) {
+  setStatus("x11vnc is not installed on this machine");
+} else if (!data.displays.length) {
+  setStatus("no X displays found under /tmp/.X11-unix");
+} else {
+  const wanted = new URLSearchParams(location.search).get("display");
+  if (wanted && data.displays.includes(wanted)) select.value = wanted;
+  setStatus(`${data.displays.length} display(s)`);
+  if (wanted) connect();
+}
+</script>
+</body>
+</html>
