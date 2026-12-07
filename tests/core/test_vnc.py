@@ -212,7 +212,7 @@ class TestDisplays:
         listen_abstract(73)
         (tmp_path / "state" / "app").mkdir(parents=True)
         _cookie_file(tmp_path / "state" / "app" / "xauth", b"c", b"64")
-        monkeypatch.setattr(web_vnc, "active_config", lambda: {"_state_dir": tmp_path / "state"})
+        monkeypatch.setattr(web_vnc, "active_config", lambda: {"_state_dir": tmp_path / "state" / "personal"})
         assert client.get("/api/vnc/displays").json()["displays"] == [":64"]
 
 
@@ -242,7 +242,7 @@ class TestRelay:
         listen_abstract(64)
         (tmp_path / "state" / "app").mkdir(parents=True)
         _cookie_file(tmp_path / "state" / "app" / "xauth", b"c", b"64")
-        monkeypatch.setattr(web_vnc, "active_config", lambda: {"_state_dir": tmp_path / "state"})
+        monkeypatch.setattr(web_vnc, "active_config", lambda: {"_state_dir": tmp_path / "state" / "personal"})
         with client.websocket_connect("/ws/vnc/:64") as ws:
             _greeting_then_close(ws)
 
@@ -261,7 +261,7 @@ class TestRelay:
         for name in ("b-app", "a-app"):
             (tmp_path / "state" / name).mkdir(parents=True)
             _cookie_file(tmp_path / "state" / name / "xauth", b"c", b"64")
-        monkeypatch.setattr(web_vnc, "active_config", lambda: {"_state_dir": str(tmp_path / "state")})
+        monkeypatch.setattr(web_vnc, "active_config", lambda: {"_state_dir": str(tmp_path / "state" / "personal")})
         seen = []
         monkeypatch.setattr(vnc, "find_auth", lambda display, extra=(): seen.append(list(extra)))
         with client.websocket_connect("/ws/vnc/:64") as ws:
@@ -274,9 +274,9 @@ class TestRelay:
         for key in ("a", "b"):
             (tmp_path / key / "app").mkdir(parents=True)
             _cookie_file(tmp_path / key / "app" / "xauth", b"c", b"64")
-        monkeypatch.setattr(web_state, "_primary_config", {"_state_dir": tmp_path / "a"})
+        monkeypatch.setattr(web_state, "_primary_config", {"_state_dir": tmp_path / "a" / "a"})
         monkeypatch.setattr(web_state, "_configs_by_host", {
-            "b.example": {"_state_dir": tmp_path / "b", "job": {"key": "b"}}})
+            "b.example": {"_state_dir": tmp_path / "b" / "b", "job": {"key": "b"}}})
         seen = []
         monkeypatch.setattr(vnc, "find_auth", lambda display, extra=(): seen.append(list(extra)))
         with client.websocket_connect("/ws/vnc/:64", headers={"host": "b.example"}) as ws:
