@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 from starlette.websockets import WebSocket
@@ -5,7 +7,7 @@ from starlette.websockets import WebSocket
 import core.vnc as vnc
 from web.pages import _template
 from web.sandbox import origin_is_opaque
-from web.state import host_is_disabled
+from web.state import active_config, host_is_disabled
 
 router = APIRouter()
 
@@ -28,4 +30,6 @@ async def ws_vnc(websocket: WebSocket, display: str):
     if host_is_disabled(websocket.headers.get("host")):
         await websocket.close(code=1011, reason="instance disabled")
         return
-    await vnc.relay(websocket, display)
+    state_dir = active_config().get("_state_dir")
+    extra_auth = sorted(Path(state_dir).glob("*/xauth")) if state_dir else []
+    await vnc.relay(websocket, display, extra_auth)

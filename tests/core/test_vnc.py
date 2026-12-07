@@ -43,7 +43,24 @@ def x11_dir(tmp_path, monkeypatch):
     d = tmp_path / "x11"
     d.mkdir()
     monkeypatch.setattr(vnc, "X11_SOCKET_DIR", d)
+    monkeypatch.setattr(vnc, "ABSTRACT_PREFIX", f"@/frshty-test-{secrets.token_hex(8)}/X")
     return d
+
+
+@pytest.fixture()
+def listen_abstract(x11_dir):
+    """Open a listening abstract socket for display `number`, as an X server
+    of the host does, with no socket file in x11_dir."""
+    socks = []
+    def open_socket(number):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.bind(b"\0" + vnc.ABSTRACT_PREFIX[1:].encode() + str(number).encode())
+        sock.listen()
+        socks.append(sock)
+        return sock
+    yield open_socket
+    for sock in socks:
+        sock.close()
 
 
 @pytest.fixture()
@@ -71,7 +88,7 @@ def client():
 @pytest.fixture()
 def fake_x11vnc(tmp_path, monkeypatch):
     pid_file = tmp_path / "pid"
-    monkeypatch.setattr(vnc, "find_auth", lambda display: None)
+    monkeypatch.setattr(vnc, "find_auth", lambda display, extra=(): None)
     monkeypatch.setattr(vnc, "x11vnc_bin", lambda: sys.executable)
     monkeypatch.setattr(vnc, "x11vnc_cmd",
                         lambda display, auth=None: [sys.executable, "-c", FAKE_SERVER, str(pid_file)])
@@ -134,9 +151,21 @@ class TestDisplays:
         assert not vnc.display_exists(":4")
         assert vnc.displays() == []
 
-    def test_a_missing_socket_dir_lists_nothing(self, tmp_path, monkeypatch):
+    def test_a_missing_socket_dir_lists_nothing(self, x11_dir, tmp_path, monkeypatch):
         monkeypatch.setattr(vnc, "X11_SOCKET_DIR", tmp_path / "absent")
         assert vnc.displays() == []
+
+    def test_an_abstract_socket_without_a_file_is_a_display(self, x11_dir, listen, listen_abstract):
+        listen("X4")
+        listen_abstract(64)
+        assert vnc.display_exists(":64")
+        assert vnc.displays() == [":4", ":64"]
+
+    def test_a_display_with_a_file_and_an_abstract_socket_is_listed_once(
+            self, x11_dir, listen, listen_abstract):
+        listen("X4")
+        listen_abstract(4)
+        assert vnc.displays() == [":4"]
 
     def test_the_api_reports_displays_and_x11vnc(self, listen, client, monkeypatch):
         listen("X3")
@@ -164,6 +193,24 @@ class TestRelay:
             time.sleep(0.05)
         else:
             pytest.fail(f"server {pid} still runs after the websocket closed")
+
+    def test_an_abstract_display_is_relayed(self, listen_abstract, client, fake_x11vnc):
+        listen_abstract(64)
+        with client.websocket_connect("/ws/vnc/:64") as ws:
+            assert ws.receive_bytes() == b"RFB 003.008\n"
+
+    def test_the_relay_offers_the_xauth_files_of_the_state_dir(
+            self, listen_abstract, client, fake_x11vnc, monkeypatch, tmp_path):
+        listen_abstract(64)
+        for name in ("b-app", "a-app"):
+            (tmp_path / "state" / name).mkdir(parents=True)
+            (tmp_path / "state" / name / "xauth").write_bytes(b"")
+        monkeypatch.setattr(web_vnc, "active_config", lambda: {"_state_dir": str(tmp_path / "state")})
+        seen = []
+        monkeypatch.setattr(vnc, "find_auth", lambda display, extra=(): seen.append(list(extra)))
+        with client.websocket_connect("/ws/vnc/:64") as ws:
+            ws.receive_bytes()
+        assert seen == [[tmp_path / "state" / "a-app" / "xauth", tmp_path / "state" / "b-app" / "xauth"]]
 
     def test_an_unknown_display_is_refused(self, x11_dir, client, fake_x11vnc):
         with pytest.raises(WebSocketDisconnect) as e:
@@ -253,10 +300,18 @@ class TestFindAuth:
         monkeypatch.setattr(vnc, "XAUTH_DIR", other)
         assert vnc.find_auth(display) is None
 
+    def test_an_extra_file_is_tried_after_the_task_cookies(self, xvfb, monkeypatch, tmp_path):
+        display, auth_dir, good = xvfb
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        monkeypatch.setattr(vnc, "XAUTH_DIR", empty)
+        assert vnc.find_auth(display) is None
+        assert vnc.find_auth(display, [auth_dir / "missing", good]) == str(good)
+
     def test_the_relay_passes_the_found_file_to_x11vnc(self, listen, client, monkeypatch):
         listen("X5")
         seen = []
-        monkeypatch.setattr(vnc, "find_auth", lambda display: "/auth/file")
+        monkeypatch.setattr(vnc, "find_auth", lambda display, extra=(): "/auth/file")
         monkeypatch.setattr(vnc, "x11vnc_bin", lambda: sys.executable)
         real_cmd = vnc.x11vnc_cmd
         def fake_cmd(display, auth=None):

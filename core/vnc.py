@@ -16,6 +16,7 @@ from pathlib import Path
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 X11_SOCKET_DIR = Path("/tmp/.X11-unix")
+ABSTRACT_PREFIX = "@/tmp/.X11-unix/X"
 XAUTH_DIR = Path("/tmp/frshty-xauth")
 PROC_NET_UNIX = "/proc/net/unix"
 _SO_ACCEPTCON = 0x10000
@@ -57,18 +58,33 @@ def _is_live(path: Path, listening: set[str] | None) -> bool:
     return path.exists() and (listening is None or str(path) in listening)
 
 
+def _abstract_numbers(listening: set[str] | None) -> set[int]:
+    """The display numbers of the X servers that listen on an abstract socket.
+
+    The instance containers share the host network, so this includes the X
+    servers of the host, whose socket files this container cannot see."""
+    numbers = set()
+    for name in listening or ():
+        if name.startswith(ABSTRACT_PREFIX) and (m := _SOCKET_RE.fullmatch("X" + name[len(ABSTRACT_PREFIX):])):
+            numbers.add(int(m.group(1)))
+    return numbers
+
+
 def display_exists(display: str) -> bool:
-    return _is_live(X11_SOCKET_DIR / f"X{display[1:]}", _listening_paths())
+    listening = _listening_paths()
+    return (_is_live(X11_SOCKET_DIR / f"X{display[1:]}", listening)
+            or int(display[1:]) in _abstract_numbers(listening))
 
 
 def displays() -> list[str]:
-    """The X displays that listen on a socket under /tmp/.X11-unix, in number order."""
-    if not X11_SOCKET_DIR.is_dir():
-        return []
+    """The X displays that listen on a socket under /tmp/.X11-unix or on an
+    abstract X socket, in number order."""
     listening = _listening_paths()
-    nums = sorted(int(m.group(1)) for p in X11_SOCKET_DIR.iterdir()
-                  if (m := _SOCKET_RE.fullmatch(p.name)) and _is_live(p, listening))
-    return [f":{n}" for n in nums]
+    nums = _abstract_numbers(listening)
+    if X11_SOCKET_DIR.is_dir():
+        nums.update(int(m.group(1)) for p in X11_SOCKET_DIR.iterdir()
+                    if (m := _SOCKET_RE.fullmatch(p.name)) and _is_live(p, listening))
+    return [f":{n}" for n in sorted(nums)]
 
 
 def x11vnc_bin() -> str | None:
@@ -93,7 +109,7 @@ def _read_cookie(path: Path) -> bytes | None:
 
 def _connect(display: str) -> socket.socket | None:
     number = display[1:].encode()
-    for address in (b"\0/tmp/.X11-unix/X" + number, str(X11_SOCKET_DIR / f"X{display[1:]}")):
+    for address in (b"\0" + ABSTRACT_PREFIX[1:].encode() + number, str(X11_SOCKET_DIR / f"X{display[1:]}")):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(_PROBE_TIMEOUT)
         try:
@@ -129,19 +145,19 @@ def x_accepts(display: str, cookie: bytes | None) -> bool:
         sock.close()
 
 
-def find_auth(display: str) -> str | None:
+def find_auth(display: str, extra: list[Path] = ()) -> str | None:
     """The Xauthority file x11vnc needs for `display`, None when it needs none.
 
     scripts/task_display.py guards each task display with a cookie file in
     XAUTH_DIR and does not record which display a file belongs to, so each
-    file is tried until the server accepts its cookie. A display that accepts
-    no cookie and no file returns None as well, and x11vnc then reports the
-    refusal by closing the connection."""
+    file is tried until the server accepts its cookie. The files in `extra`
+    are tried after them, for X servers that other scripts start. A display
+    that accepts no cookie and no file returns None as well, and x11vnc then
+    reports the refusal by closing the connection."""
     if x_accepts(display, None):
         return None
-    if not XAUTH_DIR.is_dir():
-        return None
-    for path in sorted(XAUTH_DIR.iterdir()):
+    paths = sorted(XAUTH_DIR.iterdir()) if XAUTH_DIR.is_dir() else []
+    for path in paths + list(extra):
         cookie = _read_cookie(path)
         if cookie and x_accepts(display, cookie):
             return str(path)
@@ -175,8 +191,9 @@ async def _pump_to_vnc(websocket: WebSocket, writer: asyncio.StreamWriter):
         await writer.drain()
 
 
-async def relay(websocket: WebSocket, display: str):
-    """Serve `display` to `websocket` until either side closes."""
+async def relay(websocket: WebSocket, display: str, extra_auth: list[Path] = ()):
+    """Serve `display` to `websocket` until either side closes. `extra_auth`
+    names more Xauthority files to try, as find_auth describes."""
     canonical = parse_display(display)
     if canonical is None or not display_exists(canonical):
         await websocket.close(code=1008, reason="no such display")
@@ -184,7 +201,7 @@ async def relay(websocket: WebSocket, display: str):
     if x11vnc_bin() is None:
         await websocket.close(code=1011, reason="x11vnc is not installed")
         return
-    auth = await asyncio.to_thread(find_auth, canonical)
+    auth = await asyncio.to_thread(find_auth, canonical, list(extra_auth))
     parent, child = socket.socketpair()
     try:
         proc = await asyncio.create_subprocess_exec(
