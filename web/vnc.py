@@ -12,14 +12,19 @@ from web.state import active_config, host_is_disabled, multi_apply_host, multi_r
 router = APIRouter()
 
 
+def _state_auth_files() -> list[Path]:
+    state_dir = active_config().get("_state_dir")
+    return sorted(Path(state_dir).glob("*/xauth")) if state_dir else []
+
+
 @router.get("/vnc", response_class=HTMLResponse)
 def vnc_page():
     return _template("vnc.html")
 
 
 @router.get("/api/vnc/displays")
-def api_vnc_displays():
-    return {"displays": vnc.displays(), "x11vnc": vnc.x11vnc_bin() is not None}
+async def api_vnc_displays():
+    return {"displays": vnc.displays(_state_auth_files()), "x11vnc": vnc.x11vnc_bin() is not None}
 
 
 @router.websocket("/ws/vnc/{display}")
@@ -32,8 +37,7 @@ async def ws_vnc(websocket: WebSocket, display: str):
         return
     tokens = multi_apply_host(websocket.headers.get("host"))
     try:
-        state_dir = active_config().get("_state_dir")
+        extra_auth = _state_auth_files()
     finally:
         multi_reset(tokens)
-    extra_auth = sorted(Path(state_dir).glob("*/xauth")) if state_dir else []
     await vnc.relay(websocket, display, extra_auth)

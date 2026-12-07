@@ -156,22 +156,47 @@ class TestDisplays:
         monkeypatch.setattr(vnc, "X11_SOCKET_DIR", tmp_path / "absent")
         assert vnc.displays() == []
 
-    def test_an_abstract_socket_without_a_file_is_a_display(self, x11_dir, listen, listen_abstract):
+    def test_an_abstract_display_an_xauth_file_names_is_a_display(
+            self, x11_dir, listen, listen_abstract, tmp_path):
         listen("X4")
         listen_abstract(64)
-        assert vnc.display_exists(":64")
-        assert vnc.displays() == [":4", ":64"]
+        auth = [_cookie_file(tmp_path / "xauth", b"c", b"64")]
+        assert vnc.display_exists(":64", auth)
+        assert vnc.displays(auth) == [":4", ":64"]
+
+    def test_an_abstract_display_no_xauth_file_names_is_not_a_display(
+            self, x11_dir, listen_abstract, tmp_path):
+        listen_abstract(0)
+        listen_abstract(73)
+        auth = [_cookie_file(tmp_path / "xauth", b"c", b"64")]
+        assert not vnc.display_exists(":0", auth)
+        assert not vnc.display_exists(":73")
+        assert vnc.displays(auth) == []
+        assert vnc.displays() == []
+
+    def test_an_xauth_file_without_a_live_server_is_not_a_display(self, x11_dir, tmp_path):
+        auth = [_cookie_file(tmp_path / "xauth", b"c", b"64")]
+        assert vnc.displays(auth) == []
 
     def test_a_display_with_a_file_and_an_abstract_socket_is_listed_once(
-            self, x11_dir, listen, listen_abstract):
+            self, x11_dir, listen, listen_abstract, tmp_path):
         listen("X4")
         listen_abstract(4)
-        assert vnc.displays() == [":4"]
+        assert vnc.displays([_cookie_file(tmp_path / "xauth", b"c", b"4")]) == [":4"]
 
     def test_the_api_reports_displays_and_x11vnc(self, listen, client, monkeypatch):
         listen("X3")
         monkeypatch.setattr(vnc, "x11vnc_bin", lambda: None)
         assert client.get("/api/vnc/displays").json() == {"displays": [":3"], "x11vnc": False}
+
+    def test_the_api_lists_the_host_displays_of_the_state_dir(
+            self, listen_abstract, client, monkeypatch, tmp_path):
+        listen_abstract(64)
+        listen_abstract(73)
+        (tmp_path / "state" / "app").mkdir(parents=True)
+        _cookie_file(tmp_path / "state" / "app" / "xauth", b"c", b"64")
+        monkeypatch.setattr(web_vnc, "active_config", lambda: {"_state_dir": tmp_path / "state"})
+        assert client.get("/api/vnc/displays").json()["displays"] == [":64"]
 
 
 class TestRelay:
@@ -195,17 +220,30 @@ class TestRelay:
         else:
             pytest.fail(f"server {pid} still runs after the websocket closed")
 
-    def test_an_abstract_display_is_relayed(self, listen_abstract, client, fake_x11vnc):
+    def test_an_abstract_display_of_the_state_dir_is_relayed(
+            self, listen_abstract, client, fake_x11vnc, monkeypatch, tmp_path):
         listen_abstract(64)
+        (tmp_path / "state" / "app").mkdir(parents=True)
+        _cookie_file(tmp_path / "state" / "app" / "xauth", b"c", b"64")
+        monkeypatch.setattr(web_vnc, "active_config", lambda: {"_state_dir": tmp_path / "state"})
         with client.websocket_connect("/ws/vnc/:64") as ws:
             assert ws.receive_bytes() == b"RFB 003.008\n"
+
+    def test_an_abstract_display_no_xauth_file_names_is_refused(
+            self, listen_abstract, client, fake_x11vnc):
+        listen_abstract(0)
+        with pytest.raises(WebSocketDisconnect) as e:
+            with client.websocket_connect("/ws/vnc/:0") as ws:
+                ws.receive_bytes()
+        assert e.value.code == 1008
+        assert not fake_x11vnc.exists()
 
     def test_the_relay_offers_the_xauth_files_of_the_state_dir(
             self, listen_abstract, client, fake_x11vnc, monkeypatch, tmp_path):
         listen_abstract(64)
         for name in ("b-app", "a-app"):
             (tmp_path / "state" / name).mkdir(parents=True)
-            (tmp_path / "state" / name / "xauth").write_bytes(b"")
+            _cookie_file(tmp_path / "state" / name / "xauth", b"c", b"64")
         monkeypatch.setattr(web_vnc, "active_config", lambda: {"_state_dir": str(tmp_path / "state")})
         seen = []
         monkeypatch.setattr(vnc, "find_auth", lambda display, extra=(): seen.append(list(extra)))
@@ -218,7 +256,7 @@ class TestRelay:
         listen_abstract(64)
         for key in ("a", "b"):
             (tmp_path / key / "app").mkdir(parents=True)
-            (tmp_path / key / "app" / "xauth").write_bytes(b"")
+            _cookie_file(tmp_path / key / "app" / "xauth", b"c", b"64")
         monkeypatch.setattr(web_state, "_primary_config", {"_state_dir": tmp_path / "a"})
         monkeypatch.setattr(web_state, "_configs_by_host", {
             "b.example": {"_state_dir": tmp_path / "b", "job": {"key": "b"}}})
@@ -268,8 +306,8 @@ class TestRelay:
         assert not fake_x11vnc.exists()
 
 
-def _cookie_file(path, cookie: bytes):
-    fields = b"".join(struct.pack(">H", len(f)) + f for f in (b"", b"", vnc.COOKIE_NAME, cookie))
+def _cookie_file(path, cookie: bytes, number: bytes = b""):
+    fields = b"".join(struct.pack(">H", len(f)) + f for f in (b"", number, vnc.COOKIE_NAME, cookie))
     path.write_bytes(struct.pack(">H", 0xFFFF) + fields)
     return path
 

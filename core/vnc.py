@@ -58,29 +58,32 @@ def _is_live(path: Path, listening: set[str] | None) -> bool:
     return path.exists() and (listening is None or str(path) in listening)
 
 
-def _abstract_numbers(listening: set[str] | None) -> set[int]:
-    """The display numbers of the X servers that listen on an abstract socket.
+def _abstract_numbers(listening: set[str] | None, auth_files: list[Path]) -> set[int]:
+    """The display numbers of the X servers that listen on an abstract socket
+    and that one of `auth_files` names.
 
-    The instance containers share the host network, so this includes the X
-    servers of the host, whose socket files this container cannot see."""
+    The instance containers share the host network, so the abstract sockets
+    include every X server of the host and of the other containers. Only a
+    display whose Xauthority file this instance holds belongs to it."""
+    owned = {n for path in auth_files if (n := _auth_number(path)) is not None}
     numbers = set()
     for name in listening or ():
         if name.startswith(ABSTRACT_PREFIX) and (m := _SOCKET_RE.fullmatch("X" + name[len(ABSTRACT_PREFIX):])):
             numbers.add(int(m.group(1)))
-    return numbers
+    return numbers & owned
 
 
-def display_exists(display: str) -> bool:
+def display_exists(display: str, auth_files: list[Path] = ()) -> bool:
     listening = _listening_paths()
     return (_is_live(X11_SOCKET_DIR / f"X{display[1:]}", listening)
-            or int(display[1:]) in _abstract_numbers(listening))
+            or int(display[1:]) in _abstract_numbers(listening, list(auth_files)))
 
 
-def displays() -> list[str]:
-    """The X displays that listen on a socket under /tmp/.X11-unix or on an
-    abstract X socket, in number order."""
+def displays(auth_files: list[Path] = ()) -> list[str]:
+    """The X displays that listen on a socket under /tmp/.X11-unix, and the
+    ones on an abstract X socket that `auth_files` names, in number order."""
     listening = _listening_paths()
-    nums = _abstract_numbers(listening)
+    nums = _abstract_numbers(listening, list(auth_files))
     if X11_SOCKET_DIR.is_dir():
         nums.update(int(m.group(1)) for p in X11_SOCKET_DIR.iterdir()
                     if (m := _SOCKET_RE.fullmatch(p.name)) and _is_live(p, listening))
@@ -91,8 +94,9 @@ def x11vnc_bin() -> str | None:
     return shutil.which("x11vnc")
 
 
-def _read_cookie(path: Path) -> bytes | None:
-    """The MIT-MAGIC-COOKIE-1 data of the first entry of an Xauthority file."""
+def _first_entry(path: Path) -> list[bytes] | None:
+    """The address, number, name and data fields of the first entry of an
+    Xauthority file."""
     try:
         data = path.read_bytes()
     except OSError:
@@ -104,7 +108,19 @@ def _read_cookie(path: Path) -> bytes | None:
         size = struct.unpack(">H", data[pos:pos + 2])[0]
         fields.append(data[pos + 2:pos + 2 + size])
         pos += 2 + size
-    return fields[3] if fields[2] == COOKIE_NAME and fields[3] else None
+    return fields
+
+
+def _read_cookie(path: Path) -> bytes | None:
+    """The MIT-MAGIC-COOKIE-1 data of the first entry of an Xauthority file."""
+    fields = _first_entry(path)
+    return fields[3] if fields and fields[2] == COOKIE_NAME and fields[3] else None
+
+
+def _auth_number(path: Path) -> int | None:
+    """The display number the first entry of an Xauthority file names."""
+    fields = _first_entry(path)
+    return int(fields[1]) if fields and fields[1].isdigit() else None
 
 
 def _connect(display: str) -> socket.socket | None:
@@ -193,9 +209,10 @@ async def _pump_to_vnc(websocket: WebSocket, writer: asyncio.StreamWriter):
 
 async def relay(websocket: WebSocket, display: str, extra_auth: list[Path] = ()):
     """Serve `display` to `websocket` until either side closes. `extra_auth`
-    names more Xauthority files to try, as find_auth describes."""
+    names the Xauthority files of the host displays this instance owns, as
+    displays and find_auth describe."""
     canonical = parse_display(display)
-    if canonical is None or not display_exists(canonical):
+    if canonical is None or not display_exists(canonical, list(extra_auth)):
         await websocket.close(code=1008, reason="no such display")
         return
     if x11vnc_bin() is None:
