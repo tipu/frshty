@@ -70,7 +70,7 @@ if (!data.x11vnc) {
   document.getElementById("connect").disabled = true;
   setStatus("x11vnc is not installed on this machine");
 } else if (!data.displays.length) {
-  setStatus("no X displays found under /tmp/.X11-unix");
+  setStatus("no X displays found");
 } else {
   const wanted = new URLSearchParams(location.search).get("display");
   if (wanted && data.displays.includes(wanted)) select.value = wanted;
