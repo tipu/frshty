@@ -96,6 +96,23 @@ def fake_x11vnc(tmp_path, monkeypatch):
     return pid_file
 
 
+GREETING = [sys.executable, "-c", "import os; os.write(1, b'RFB 003.008\\n')"]
+
+
+@pytest.fixture()
+def greeting_x11vnc(monkeypatch):
+    """An x11vnc that sends the RFB greeting and exits, so the relay closes
+    the websocket by itself and the test leaves after the app has ended."""
+    monkeypatch.setattr(vnc, "find_auth", lambda display, extra=(): None)
+    monkeypatch.setattr(vnc, "x11vnc_bin", lambda: sys.executable)
+    monkeypatch.setattr(vnc, "x11vnc_cmd", lambda display, auth=None: GREETING)
+
+
+def _greeting_then_close(ws):
+    assert ws.receive_bytes() == b"RFB 003.008\n"
+    assert ws.receive()["type"] == "websocket.close"
+
+
 class TestParseDisplay:
     @pytest.mark.parametrize("value,expected", [
         (":1", ":1"), ("1", ":1"), (":07", ":7"), (" :99 ", ":99"),
@@ -221,13 +238,13 @@ class TestRelay:
             pytest.fail(f"server {pid} still runs after the websocket closed")
 
     def test_an_abstract_display_of_the_state_dir_is_relayed(
-            self, listen_abstract, client, fake_x11vnc, monkeypatch, tmp_path):
+            self, listen_abstract, client, greeting_x11vnc, monkeypatch, tmp_path):
         listen_abstract(64)
         (tmp_path / "state" / "app").mkdir(parents=True)
         _cookie_file(tmp_path / "state" / "app" / "xauth", b"c", b"64")
         monkeypatch.setattr(web_vnc, "active_config", lambda: {"_state_dir": tmp_path / "state"})
         with client.websocket_connect("/ws/vnc/:64") as ws:
-            assert ws.receive_bytes() == b"RFB 003.008\n"
+            _greeting_then_close(ws)
 
     def test_an_abstract_display_no_xauth_file_names_is_refused(
             self, listen_abstract, client, fake_x11vnc):
@@ -239,7 +256,7 @@ class TestRelay:
         assert not fake_x11vnc.exists()
 
     def test_the_relay_offers_the_xauth_files_of_the_state_dir(
-            self, listen_abstract, client, fake_x11vnc, monkeypatch, tmp_path):
+            self, listen_abstract, client, greeting_x11vnc, monkeypatch, tmp_path):
         listen_abstract(64)
         for name in ("b-app", "a-app"):
             (tmp_path / "state" / name).mkdir(parents=True)
@@ -248,11 +265,11 @@ class TestRelay:
         seen = []
         monkeypatch.setattr(vnc, "find_auth", lambda display, extra=(): seen.append(list(extra)))
         with client.websocket_connect("/ws/vnc/:64") as ws:
-            ws.receive_bytes()
+            _greeting_then_close(ws)
         assert seen == [[tmp_path / "state" / "a-app" / "xauth", tmp_path / "state" / "b-app" / "xauth"]]
 
     def test_the_relay_uses_the_state_dir_of_the_instance_the_host_names(
-            self, listen_abstract, client, fake_x11vnc, monkeypatch, tmp_path):
+            self, listen_abstract, client, greeting_x11vnc, monkeypatch, tmp_path):
         listen_abstract(64)
         for key in ("a", "b"):
             (tmp_path / key / "app").mkdir(parents=True)
@@ -263,7 +280,7 @@ class TestRelay:
         seen = []
         monkeypatch.setattr(vnc, "find_auth", lambda display, extra=(): seen.append(list(extra)))
         with client.websocket_connect("/ws/vnc/:64", headers={"host": "b.example"}) as ws:
-            ws.receive_bytes()
+            _greeting_then_close(ws)
         assert seen == [[tmp_path / "b" / "app" / "xauth"]]
 
     def test_an_unknown_display_is_refused(self, x11_dir, client, fake_x11vnc):
@@ -370,8 +387,8 @@ class TestFindAuth:
         real_cmd = vnc.x11vnc_cmd
         def fake_cmd(display, auth=None):
             seen.append(real_cmd(display, auth))
-            return [sys.executable, "-c", "import os; os.write(1, b'RFB 003.008\\n')"]
+            return GREETING
         monkeypatch.setattr(vnc, "x11vnc_cmd", fake_cmd)
         with client.websocket_connect("/ws/vnc/:5") as ws:
-            assert ws.receive_bytes() == b"RFB 003.008\n"
+            _greeting_then_close(ws)
         assert seen and seen[0][seen[0].index("-auth") + 1] == "/auth/file"
