@@ -7,7 +7,7 @@ from starlette.websockets import WebSocket
 import core.vnc as vnc
 from web.pages import _template
 from web.sandbox import origin_is_opaque
-from web.state import active_config, host_is_disabled
+from web.state import active_config, host_is_disabled, multi_apply_host, multi_reset
 
 router = APIRouter()
 
@@ -30,6 +30,10 @@ async def ws_vnc(websocket: WebSocket, display: str):
     if host_is_disabled(websocket.headers.get("host")):
         await websocket.close(code=1011, reason="instance disabled")
         return
-    state_dir = active_config().get("_state_dir")
+    tokens = multi_apply_host(websocket.headers.get("host"))
+    try:
+        state_dir = active_config().get("_state_dir")
+    finally:
+        multi_reset(tokens)
     extra_auth = sorted(Path(state_dir).glob("*/xauth")) if state_dir else []
     await vnc.relay(websocket, display, extra_auth)

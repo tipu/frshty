@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 import core.vnc as vnc
+import web.state as web_state
 import web.vnc as web_vnc
 
 FAKE_SERVER = """
@@ -211,6 +212,21 @@ class TestRelay:
         with client.websocket_connect("/ws/vnc/:64") as ws:
             ws.receive_bytes()
         assert seen == [[tmp_path / "state" / "a-app" / "xauth", tmp_path / "state" / "b-app" / "xauth"]]
+
+    def test_the_relay_uses_the_state_dir_of_the_instance_the_host_names(
+            self, listen_abstract, client, fake_x11vnc, monkeypatch, tmp_path):
+        listen_abstract(64)
+        for key in ("a", "b"):
+            (tmp_path / key / "app").mkdir(parents=True)
+            (tmp_path / key / "app" / "xauth").write_bytes(b"")
+        monkeypatch.setattr(web_state, "_primary_config", {"_state_dir": tmp_path / "a"})
+        monkeypatch.setattr(web_state, "_configs_by_host", {
+            "b.example": {"_state_dir": tmp_path / "b", "job": {"key": "b"}}})
+        seen = []
+        monkeypatch.setattr(vnc, "find_auth", lambda display, extra=(): seen.append(list(extra)))
+        with client.websocket_connect("/ws/vnc/:64", headers={"host": "b.example"}) as ws:
+            ws.receive_bytes()
+        assert seen == [[tmp_path / "b" / "app" / "xauth"]]
 
     def test_an_unknown_display_is_refused(self, x11_dir, client, fake_x11vnc):
         with pytest.raises(WebSocketDisconnect) as e:
