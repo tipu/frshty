@@ -6,6 +6,7 @@ and the websocket. No VNC port is opened, so nothing but the relay can reach
 the display, and the process ends with the connection.
 """
 import asyncio
+import os
 import re
 import shutil
 import socket
@@ -16,6 +17,9 @@ from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 X11_SOCKET_DIR = Path("/tmp/.X11-unix")
 XAUTH_DIR = Path("/tmp/frshty-xauth")
+PROC_NET_UNIX = "/proc/net/unix"
+_SO_ACCEPTCON = 0x10000
+_HEX_RE = re.compile(rb"[0-9A-Fa-f]{1,16}")
 COOKIE_NAME = b"MIT-MAGIC-COOKIE-1"
 _PROBE_TIMEOUT = 15
 _DISPLAY_RE = re.compile(r":?([0-9]{1,5})")
@@ -29,16 +33,41 @@ def parse_display(value: str) -> str | None:
     return f":{int(m.group(1))}" if m else None
 
 
+def _listening_paths() -> set[str] | None:
+    """The paths of the listening unix sockets in /proc/net/unix, None when it
+    cannot be read.
+
+    A connect to a task display wakes its watcher and starts an Xvfb, so the
+    check reads the socket table and opens no connection."""
+    try:
+        lines = Path(PROC_NET_UNIX).read_bytes().split(b"\n")[1:]
+    except OSError:
+        return None
+    paths = set()
+    for line in lines:
+        fields = line.split(None, 7)
+        if len(fields) == 8 and _HEX_RE.fullmatch(fields[3]) and int(fields[3], 16) & _SO_ACCEPTCON:
+            paths.add(os.fsdecode(fields[7]))
+    return paths
+
+
+def _is_live(path: Path, listening: set[str] | None) -> bool:
+    """An X server that dies without cleanup leaves its socket file behind,
+    and no process listens on that file."""
+    return path.exists() and (listening is None or str(path) in listening)
+
+
 def display_exists(display: str) -> bool:
-    return (X11_SOCKET_DIR / f"X{display[1:]}").exists()
+    return _is_live(X11_SOCKET_DIR / f"X{display[1:]}", _listening_paths())
 
 
 def displays() -> list[str]:
-    """The X displays that have a socket under /tmp/.X11-unix, in number order."""
+    """The X displays that listen on a socket under /tmp/.X11-unix, in number order."""
     if not X11_SOCKET_DIR.is_dir():
         return []
+    listening = _listening_paths()
     nums = sorted(int(m.group(1)) for p in X11_SOCKET_DIR.iterdir()
-                  if (m := _SOCKET_RE.fullmatch(p.name)))
+                  if (m := _SOCKET_RE.fullmatch(p.name)) and _is_live(p, listening))
     return [f":{n}" for n in nums]
 
 

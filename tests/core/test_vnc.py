@@ -1,6 +1,7 @@
 import os
 import secrets
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -46,6 +47,21 @@ def x11_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture()
+def listen(x11_dir):
+    """Open a listening socket named `name` in x11_dir, as a live X server does."""
+    socks = []
+    def open_socket(name):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.bind(str(x11_dir / name))
+        sock.listen()
+        socks.append(sock)
+        return sock
+    yield open_socket
+    for sock in socks:
+        sock.close()
+
+
+@pytest.fixture()
 def client():
     app = FastAPI()
     app.include_router(web_vnc.router)
@@ -73,31 +89,71 @@ class TestParseDisplay:
 
 
 class TestDisplays:
-    def test_lists_display_sockets_in_number_order(self, x11_dir):
+    def test_lists_display_sockets_in_number_order(self, x11_dir, listen):
         for name in ("X10", "X2", "Xfoo", "other", "X\u00b2", "X\u0665", "X3\n"):
-            (x11_dir / name).touch()
+            listen(name)
         assert vnc.displays() == [":2", ":10"]
+
+    def test_a_socket_nobody_listens_on_is_not_listed(self, x11_dir, listen):
+        listen("X2")
+        listen("X7").close()
+        (x11_dir / "X8").touch()
+        assert (x11_dir / "X7").exists()
+        assert vnc.displays() == [":2"]
+
+    def test_listing_opens_no_connection_to_a_display(self, listen):
+        sock = listen("X4")
+        assert vnc.displays() == [":4"]
+        assert vnc.display_exists(":4")
+        sock.setblocking(False)
+        with pytest.raises(BlockingIOError):
+            sock.accept()
+
+    def test_an_unreadable_socket_table_lists_every_socket_file(self, x11_dir, tmp_path,
+                                                                monkeypatch):
+        monkeypatch.setattr(vnc, "PROC_NET_UNIX", str(tmp_path / "absent"))
+        (x11_dir / "X8").touch()
+        assert vnc.displays() == [":8"]
+
+    def test_odd_socket_names_in_the_table_do_not_break_the_list(self, listen):
+        listen("X4")
+        odd = [socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) for _ in range(2)]
+        try:
+            odd[0].bind(b"\0frshty-test-\xff")
+            odd[1].bind(b"\0frshty-test\nx y zz q 01 2 /tmp/.X11-unix/X9")
+            for sock in odd:
+                sock.listen()
+            assert vnc.displays() == [":4"]
+        finally:
+            for sock in odd:
+                sock.close()
+
+    def test_a_listener_without_its_socket_file_is_not_a_display(self, x11_dir, listen):
+        listen("X4")
+        (x11_dir / "X4").unlink()
+        assert not vnc.display_exists(":4")
+        assert vnc.displays() == []
 
     def test_a_missing_socket_dir_lists_nothing(self, tmp_path, monkeypatch):
         monkeypatch.setattr(vnc, "X11_SOCKET_DIR", tmp_path / "absent")
         assert vnc.displays() == []
 
-    def test_the_api_reports_displays_and_x11vnc(self, x11_dir, client, monkeypatch):
-        (x11_dir / "X3").touch()
+    def test_the_api_reports_displays_and_x11vnc(self, listen, client, monkeypatch):
+        listen("X3")
         monkeypatch.setattr(vnc, "x11vnc_bin", lambda: None)
         assert client.get("/api/vnc/displays").json() == {"displays": [":3"], "x11vnc": False}
 
 
 class TestRelay:
-    def test_bytes_flow_both_ways(self, x11_dir, client, fake_x11vnc):
-        (x11_dir / "X5").touch()
+    def test_bytes_flow_both_ways(self, listen, client, fake_x11vnc):
+        listen("X5")
         with client.websocket_connect("/ws/vnc/:5") as ws:
             assert ws.receive_bytes() == b"RFB 003.008\n"
             ws.send_bytes(b"hello")
             assert ws.receive_bytes() == b"HELLO"
 
-    def test_closing_the_websocket_ends_the_server(self, x11_dir, client, fake_x11vnc):
-        (x11_dir / "X5").touch()
+    def test_closing_the_websocket_ends_the_server(self, listen, client, fake_x11vnc):
+        listen("X5")
         with client.websocket_connect("/ws/vnc/5") as ws:
             ws.receive_bytes()
             pid = int(fake_x11vnc.read_text())
@@ -116,23 +172,31 @@ class TestRelay:
         assert e.value.code == 1008
         assert not fake_x11vnc.exists()
 
-    def test_a_missing_x11vnc_is_refused(self, x11_dir, client, monkeypatch):
-        (x11_dir / "X5").touch()
+    def test_a_display_nobody_listens_on_is_refused(self, listen, client, fake_x11vnc):
+        listen("X5").close()
+        with pytest.raises(WebSocketDisconnect) as e:
+            with client.websocket_connect("/ws/vnc/:5") as ws:
+                ws.receive_bytes()
+        assert e.value.code == 1008
+        assert not fake_x11vnc.exists()
+
+    def test_a_missing_x11vnc_is_refused(self, listen, client, monkeypatch):
+        listen("X5")
         monkeypatch.setattr(vnc, "x11vnc_bin", lambda: None)
         with pytest.raises(WebSocketDisconnect) as e:
             with client.websocket_connect("/ws/vnc/:5") as ws:
                 ws.receive_bytes()
         assert e.value.code == 1011
 
-    def test_an_opaque_origin_is_refused(self, x11_dir, client, fake_x11vnc):
-        (x11_dir / "X5").touch()
+    def test_an_opaque_origin_is_refused(self, listen, client, fake_x11vnc):
+        listen("X5")
         with pytest.raises(WebSocketDisconnect) as e:
             with client.websocket_connect("/ws/vnc/:5", headers={"origin": "null"}) as ws:
                 ws.receive_bytes()
         assert e.value.code == 1008
 
-    def test_a_disabled_instance_host_is_refused(self, x11_dir, client, fake_x11vnc, monkeypatch):
-        (x11_dir / "X5").touch()
+    def test_a_disabled_instance_host_is_refused(self, listen, client, fake_x11vnc, monkeypatch):
+        listen("X5")
         monkeypatch.setattr(web_vnc, "host_is_disabled", lambda host: True)
         with pytest.raises(WebSocketDisconnect) as e:
             with client.websocket_connect("/ws/vnc/:5") as ws:
@@ -189,8 +253,8 @@ class TestFindAuth:
         monkeypatch.setattr(vnc, "XAUTH_DIR", other)
         assert vnc.find_auth(display) is None
 
-    def test_the_relay_passes_the_found_file_to_x11vnc(self, x11_dir, client, monkeypatch):
-        (x11_dir / "X5").touch()
+    def test_the_relay_passes_the_found_file_to_x11vnc(self, listen, client, monkeypatch):
+        listen("X5")
         seen = []
         monkeypatch.setattr(vnc, "find_auth", lambda display: "/auth/file")
         monkeypatch.setattr(vnc, "x11vnc_bin", lambda: sys.executable)

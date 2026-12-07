@@ -67,6 +67,7 @@ const res = await fetch("/api/vnc/displays");
 const data = await res.json();
 for (const d of data.displays) select.add(new Option(d, d));
 if (!data.x11vnc) {
+  document.getElementById("connect").disabled = true;
   setStatus("x11vnc is not installed on this machine");
 } else if (!data.displays.length) {
   setStatus("no X displays found under /tmp/.X11-unix");
