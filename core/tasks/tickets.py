@@ -116,7 +116,8 @@ def _detect_runner(repo_dir: Path, ci_env: bool = True) -> tuple[list[str], dict
                 # are unaffected by the var.
                 env = {"CI": "true"} if ci_env else {}
                 if (repo_dir / "pnpm-lock.yaml").exists():
-                    return (["pnpm", "run", candidate], env)
+                    return (["pnpm", "run", candidate],
+                            {**env, "pnpm_config_verify_deps_before_run": "false"})
                 if (repo_dir / "yarn.lock").exists():
                     return (["yarn", "run", candidate], env)
                 return (["npm", "run", candidate], env)
