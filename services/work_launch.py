@@ -421,7 +421,7 @@ def _reviewer_cmd(agent: str, config: dict) -> dict:
             "id_hint": hint}
 
 
-def _cross_check_block(agent: str, config: dict) -> str:
+def _cross_check_block(agent: str, config: dict, board_config: dict | None) -> str:
     """Tell the working agent to have the other model check a code change.
 
     A claude session is checked by codex. A codex session is checked by
@@ -459,13 +459,13 @@ def _cross_check_block(agent: str, config: dict) -> str:
     session id in its default output, so each deepseek pass is a fresh run
     and gets the full question, not only what changed.
 
-    Agy reviews beside them on every board but the ones AGY_REVIEW_EXCLUDED
-    names, with the Neon model named explicitly so the operator's agy
+    Agy reviews beside them on a board whose config sets [work] agy_review =
+    true, with the Neon model named explicitly so the operator's agy
     settings do not pick it. Agy print mode prints no conversation id, so
     each agy pass is a fresh run like deepseek."""
     reviewer = _reviewer_cmd(agent, config)
     other = reviewer["other"]
-    agy = core_config.BOARD_INSTANCE_KEY not in AGY_REVIEW_EXCLUDED
+    agy = ((board_config or {}).get("work") or {}).get("agy_review") is True
     fresh = "deepseek and agy" if agy else "deepseek"
     keep = "keep" if agy else "keeps"
     every = f"{other}, deepseek and agy" if agy else f"{other} and deepseek"
@@ -507,8 +507,6 @@ def _cross_check_block(agent: str, config: dict) -> str:
         "checkpoint. "
     )
 
-
-AGY_REVIEW_EXCLUDED = ("atropos", "aimyable")
 
 SLACK_LABEL = "slack_int"
 BOARD_PROJECT_KEY = core_config.BOARD_INSTANCE_KEY
@@ -1035,7 +1033,7 @@ def _start(item_id: int, plan: dict, slack: bool, brief: str) -> dict:
             "instruction, including one that arrives later in the session. "
             + _task_id_rule(item_id, contexts)
             + (llm.LSP_RULE if agent == "claude" else "")
-            + _cross_check_block(agent, env_config)
+            + _cross_check_block(agent, env_config, config)
             + f"When the objective is fully met, end your final message with the single line {work_store.DONE_MARKER}."
         )
         try:

@@ -125,6 +125,11 @@ auto_merge = false                # governs both halves of frshty. the ticket pi
 #                                 # declined more than 80% of its last 20 proposals is
 #                                 # not filed any more. classes "other" and
 #                                 # follow_up_person are never muted.
+# agy_review = false              # board instance only. default false. true adds agy on
+#                                 # the gemini-4-neon-xhigh model as a third code
+#                                 # reviewer beside the other model and deepseek. set
+#                                 # it only where the container mounts ~/.gemini and
+#                                 # the agy binary.
 # [work.projects]                 # board instance only. projects with no instance of
 # my-tool = "~/dev/my-tool"       # their own, key = root directory. the task board
 #                                 # offers each one whose directory exists.
