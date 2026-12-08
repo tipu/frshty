@@ -198,7 +198,7 @@ class TestCodexLaunch:
     def test_the_review_stops_on_the_verdict(self, tmp_path, monkeypatch):
         for agent, other in (("claude", "codex"), ("codex", "claude")):
             prompt = _launch_prompt(tmp_path, monkeypatch, agent)
-            assert f"Stop when {other} and deepseek report no high or critical " \
+            assert f"Stop when {other}, deepseek and agy report no high or critical " \
                    "defect" in prompt
             assert "every finding still open is one you rejected with a stated " \
                    "reason" in prompt
@@ -211,8 +211,27 @@ class TestCodexLaunch:
             assert "send the same question to deepseek as a second reviewer" in prompt
             assert f"OPENCODE_DISABLE_CLAUDE_CODE=1 opencode run -m {llm.DEEPSEEK_REVIEWER_MODEL} " \
                    '"$(cat <question-file>)" < /dev/null' in prompt
-            assert f"Weigh the deepseek findings like the {other} findings" in prompt
-            assert f"do not run {other} or deepseek" in prompt
+            assert f"Weigh the deepseek and agy findings like the {other} findings" in prompt
+            assert f"do not run {other}, deepseek or agy" in prompt
+
+    def test_agy_reviews_on_neon_beside_deepseek(self, tmp_path, monkeypatch):
+        for agent in ("claude", "codex"):
+            prompt = _launch_prompt(tmp_path, monkeypatch, agent)
+            assert "send the same question to agy as a third reviewer: run " \
+                   "`agy --dangerously-skip-permissions --model gemini-4-neon-xhigh -p " \
+                   '"$(cat <question-file>)" < /dev/null`' in prompt
+            assert "Deepseek and agy keep no session between passes" in prompt
+
+    def test_atropos_and_aimyable_boards_skip_agy(self, tmp_path, monkeypatch):
+        for key in ("atropos", "aimyable"):
+            monkeypatch.setattr(work_launch.core_config, "BOARD_INSTANCE_KEY", key)
+            for agent, other in (("claude", "codex"), ("codex", "claude")):
+                prompt = _launch_prompt(tmp_path, monkeypatch, agent)
+                assert "agy" not in prompt
+                assert "Deepseek keeps no session between passes" in prompt
+                assert f"Weigh the deepseek findings like the {other} findings" in prompt
+                assert f"Stop when {other} and deepseek report no high" in prompt
+                assert f"do not run {other} or deepseek," in prompt
 
     def test_the_review_is_capped_at_four_passes(self, tmp_path, monkeypatch):
         for agent in ("claude", "codex"):
