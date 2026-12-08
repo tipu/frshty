@@ -19,6 +19,7 @@ paths=(
   .codex
   .gemini
   .gitconfig
+  .config/gh
   .config/opencode
   .local/share/opencode
   .local/bin/agy
@@ -33,9 +34,7 @@ for key in "${INSTANCES[@]}"; do
     exit 1
   fi
   paths+=(".frshty-containers/$key")
-  while IFS= read -r extra; do
-    paths+=("$extra")
-  done < <(python3 - "$config" "$HOME" <<'PY'
+  extras="$(python3 - "$config" "$HOME" <<'PY'
 import sys
 import tomllib
 from pathlib import Path
@@ -44,17 +43,29 @@ config = tomllib.load(open(sys.argv[1], "rb"))
 home = Path(sys.argv[2])
 box = config.get("container") or {}
 claude_dir = ((config.get("llm") or {}).get("claude") or {}).get("config_dir")
-for raw in [config["workspace"]["root"], claude_dir, *(box.get("mounts") or [])]:
+raws = [config["workspace"]["root"], claude_dir, box.get("env_file"), *(box.get("mounts") or [])]
+for raw in raws:
     if not raw:
         continue
     path = Path(str(raw).replace("~", str(home), 1)) if str(raw).startswith("~") else Path(raw)
     try:
         print(path.relative_to(home))
     except ValueError:
-        print(f"sync: skip {path}, it lies outside {home}", file=sys.stderr)
+        sys.exit(f"sync: {path} lies outside {home}; this script copies only paths in the home directory")
 PY
-)
+)"
+  while IFS= read -r extra; do
+    if [ -n "$extra" ]; then
+      paths+=("$extra")
+    fi
+  done <<< "$extras"
 done
+
+marker_cmd=""
+for key in "${INSTANCES[@]}"; do
+  marker_cmd+="mkdir -p ~/.frshty-containers/$key; [ -n \"\$(docker ps -aq -f name=^frshty-$key\$)\" ] || touch ~/.frshty-containers/$key/down; "
+done
+ssh -o BatchMode=yes "tipu@$HOST" "$marker_cmd ls ~/.frshty-containers/*/down"
 
 cd "$HOME"
 existing=()
@@ -79,14 +90,11 @@ rsync -aR --info=stats1 --partial \
 
 slack_seed=()
 for p in Documents/dev/slack_int/tokens.json Documents/dev/slack_int/messages; do
-  [ -e "$p" ] && slack_seed+=("$p")
+  if [ -e "$p" ]; then
+    slack_seed+=("$p")
+  fi
 done
 if [ ${#slack_seed[@]} -gt 0 ]; then
   rsync -aR --ignore-existing "${slack_seed[@]}" "tipu@$HOST:"
 fi
 
-marker_cmd=""
-for key in "${INSTANCES[@]}"; do
-  marker_cmd+="[ -n \"\$(docker ps -aq -f name=^frshty-$key\$)\" ] || touch ~/.frshty-containers/$key/down; "
-done
-ssh -o BatchMode=yes "tipu@$HOST" "$marker_cmd ls ~/.frshty-containers/*/down"

@@ -7,7 +7,7 @@ PUBKEY="${PUBKEY:?PUBKEY must hold the ssh public key of the user tipu}"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-  ca-certificates curl git rsync sudo tmux ufw openssh-server \
+  ca-certificates curl git gh rsync sudo tmux ufw openssh-server \
   python3 python3-venv python3-pip \
   docker.io docker-buildx docker-compose-v2 \
   xvfb x11vnc xauth dbus-user-session libnss3-tools
