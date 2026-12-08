@@ -61,11 +61,12 @@ PY
   done <<< "$extras"
 done
 
-marker_cmd=""
+marker_cmd="set -e; "
 for key in "${INSTANCES[@]}"; do
-  marker_cmd+="mkdir -p ~/.frshty-containers/$key; [ -n \"\$(docker ps -aq -f name=^frshty-$key\$)\" ] || touch ~/.frshty-containers/$key/down; "
+  marker_cmd+="if [ -n \"\$(docker ps -aq -f name=^frshty-$key\$)\" ]; then echo \"sync: frshty-$key exists on the server, so its state there is live; take it down there first\" >&2; exit 1; fi; "
+  marker_cmd+="mkdir -p ~/.frshty-containers/$key; touch ~/.frshty-containers/$key/down; ls ~/.frshty-containers/$key/down; "
 done
-ssh -o BatchMode=yes "tipu@$HOST" "$marker_cmd ls ~/.frshty-containers/*/down"
+ssh -o BatchMode=yes "tipu@$HOST" "$marker_cmd"
 
 cd "$HOME"
 existing=()
