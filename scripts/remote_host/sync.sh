@@ -63,7 +63,7 @@ done
 
 marker_cmd="set -e; "
 for key in "${INSTANCES[@]}"; do
-  marker_cmd+="if [ -n \"\$(docker ps -aq -f name=^frshty-$key\$)\" ]; then echo \"sync: frshty-$key exists on the server, so its state there is live; take it down there first\" >&2; exit 1; fi; "
+  marker_cmd+="ids=\"\$(docker ps -aq -f name=^frshty-$key\$)\"; if [ -n \"\$ids\" ]; then echo \"sync: frshty-$key exists on the server, so its state there is live; take it down there first\" >&2; exit 1; fi; "
   marker_cmd+="mkdir -p ~/.frshty-containers/$key; touch ~/.frshty-containers/$key/down; ls ~/.frshty-containers/$key/down; "
 done
 ssh -o BatchMode=yes "tipu@$HOST" "$marker_cmd"
