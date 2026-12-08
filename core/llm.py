@@ -1242,6 +1242,8 @@ DEEPSEEK_REVIEWER_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"
 DEEPSEEK_RUN = ["opencode", "run", "-m", DEEPSEEK_REVIEWER_MODEL]
 DEEPSEEK_ENV = {"OPENCODE_DISABLE_CLAUDE_CODE": "1"}
 DEEPSEEK_SHELL = f"OPENCODE_DISABLE_CLAUDE_CODE=1 opencode run -m {DEEPSEEK_REVIEWER_MODEL}"
+AGY_REVIEWER_MODEL = "gemini-4-neon-xhigh"
+AGY_SHELL = f"agy --dangerously-skip-permissions --model {AGY_REVIEWER_MODEL} -p"
 
 
 def run_external_model(cmd: list[str], *, fn_name: str, model: str, prompt: str,

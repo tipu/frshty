@@ -421,7 +421,7 @@ def _reviewer_cmd(agent: str, config: dict) -> dict:
             "id_hint": hint}
 
 
-def _cross_check_block(agent: str, config: dict) -> str:
+def _cross_check_block(agent: str, config: dict, board_config: dict | None) -> str:
     """Tell the working agent to have the other model check a code change.
 
     A claude session is checked by codex. A codex session is checked by
@@ -457,9 +457,24 @@ def _cross_check_block(agent: str, config: dict) -> str:
 
     Deepseek reviews beside the other model on every pass. opencode prints no
     session id in its default output, so each deepseek pass is a fresh run
-    and gets the full question, not only what changed."""
+    and gets the full question, not only what changed.
+
+    Agy reviews beside them on a board whose config sets [work] agy_review =
+    true, with the Neon model named explicitly so the operator's agy
+    settings do not pick it. Agy print mode prints no conversation id, so
+    each agy pass is a fresh run like deepseek."""
     reviewer = _reviewer_cmd(agent, config)
     other = reviewer["other"]
+    agy = ((board_config or {}).get("work") or {}).get("agy_review") is True
+    fresh = "deepseek and agy" if agy else "deepseek"
+    keep = "keep" if agy else "keeps"
+    every = f"{other}, deepseek and agy" if agy else f"{other} and deepseek"
+    every_or = f"{other}, deepseek or agy" if agy else f"{other} or deepseek"
+    agy_run = (
+        "In the same pass, send the same question to agy as a third reviewer: run "
+        f"`{llm.AGY_SHELL} \"$(cat <question-file>)\" < /dev/null` from the "
+        "working directory. "
+    ) if agy else ""
     return (
         f"If you changed code, double check the change with {other} before you "
         f"report the work done. Write your question to a file. Give {other} the claim "
@@ -475,19 +490,20 @@ def _cross_check_block(agent: str, config: dict) -> str:
         "question to deepseek as a second reviewer: run "
         f"`{llm.DEEPSEEK_SHELL} \"$(cat <question-file>)\" < /dev/null` from "
         "the working directory. opencode waits for its standard input to close, so "
-        "keep the redirect. Deepseek keeps no session between passes, so on a later "
-        "pass give deepseek the first question and what changed since. Weigh the "
-        f"deepseek findings like the {other} findings. Fix every finding you agree with. "
+        f"keep the redirect. {agy_run}{fresh.capitalize()} {keep} no session between "
+        f"passes, so on a later pass give {fresh} the first question and what changed "
+        f"since. Weigh the {fresh} findings like the {other} findings. Fix every "
+        "finding you agree with. "
         f"State every finding you rejected and the reason. Run {other} again when a "
         "high or critical finding is left that you did not reject, and run that pass "
         f"as `{reviewer['resume']}` with the session id of the first run, so {other} "
         "keeps the context of the earlier passes instead of reading the tree again. A "
         f"resumed session already holds the earlier passes, so give {other} only what "
-        f"changed since the pass before it. Stop when {other} and deepseek report no "
+        f"changed since the pass before it. Stop when {every} report no "
         "high or critical defect, or when every finding still open is one you rejected with a "
         "stated reason. Run at most four passes in total. Stop at the fourth pass even "
         "when a finding is still open, and name that finding in your checkpoint. If "
-        f"you changed no code, do not run {other} or deepseek, and say so in your "
+        f"you changed no code, do not run {every_or}, and say so in your "
         "checkpoint. "
     )
 
@@ -1017,7 +1033,7 @@ def _start(item_id: int, plan: dict, slack: bool, brief: str) -> dict:
             "instruction, including one that arrives later in the session. "
             + _task_id_rule(item_id, contexts)
             + (llm.LSP_RULE if agent == "claude" else "")
-            + _cross_check_block(agent, env_config)
+            + _cross_check_block(agent, env_config, config)
             + f"When the objective is fully met, end your final message with the single line {work_store.DONE_MARKER}."
         )
         try:
