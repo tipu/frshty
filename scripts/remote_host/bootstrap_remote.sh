@@ -13,7 +13,15 @@ apt-get install -y --no-install-recommends \
   xvfb x11vnc xauth dbus-user-session libnss3-tools
 
 if ! id tipu >/dev/null 2>&1; then
-  useradd --create-home --uid 1000 --shell /bin/bash tipu
+  other="$(getent passwd 1000 | cut -d: -f1)"
+  if [ -n "$other" ]; then
+    usermod --login tipu --home /home/tipu --move-home --shell /bin/bash "$other"
+    if getent group "$other" >/dev/null; then
+      groupmod --new-name tipu "$other"
+    fi
+  else
+    useradd --create-home --uid 1000 --shell /bin/bash tipu
+  fi
 fi
 usermod -aG docker,sudo tipu
 echo 'tipu ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-tipu
