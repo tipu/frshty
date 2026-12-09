@@ -29,7 +29,10 @@
 #        seed and before run, because the container checks git access to
 #        every repository when it boots.
 # run    creates the instance container from its volumes. The container
-#        listens on 127.0.0.1 only.
+#        listens on 127.0.0.1 only. It runs in standby (FRSHTY_STANDBY=1): the
+#        board shows the instance's tasks, and no worker, beat or cron acts on
+#        a ticket, a PR or a message, so a copy that also runs elsewhere does
+#        no work twice. ACTIVE=1 runs the instance in full.
 # front  writes peers.toml into every config volume, runs the gateway on
 #        127.0.0.1:7130, runs Caddy on port 80 with basic auth in front of it,
 #        and makes the firewall deny every incoming port but 22 and 80.
@@ -218,6 +221,8 @@ run() {
     claude_dir=$(expand "$(toml "$cfg" llm.claude.config_dir)")
     local state="$HOME/.frshty-containers/$key/state" extra=()
     [ -n "$claude_dir" ] && extra=(-e "FRSHTY_CLAUDE_CONFIG_DIR=$claude_dir")
+    local standby=1
+    [ "${ACTIVE:-0}" = 1 ] && standby=0
     remote sh -c 'install -d -m700 "$1" && touch "$1/$2.env" && chmod 600 "$1/$2.env"' sh "$SECRETS_DIR" "$key"
     remote docker volume create "frshty-$key-home" >/dev/null
     in_volume "frshty-$key-home" "$HOME" 0 'install -d -o 1000 -g 1000 "$1" "$2" "$3"' \
@@ -231,6 +236,7 @@ run() {
         -e "FRSHTY_TIMEZONE=${FRSHTY_TIMEZONE:-America/Los_Angeles}" \
         -e "FRSHTY_WORKER_COUNT=${workers:-3}" -e "FRSHTY_MAX_CONCURRENT_LLM=${llm:-9}" \
         -e FRSHTY_CODE_DIR=/app -e "GVOICE_PROFILE_DIR=$state/gvoice" "${extra[@]}" \
+        -e "FRSHTY_STANDBY=$standby" \
         --memory 32g --memory-swap 32g --tmpfs /tmp:rw,exec,nosuid,nodev,size=8g,mode=1777 \
         "$IMAGE" "/app/config/$key.toml" --port "$port" --host 127.0.0.1 < /dev/null
 }

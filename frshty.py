@@ -155,7 +155,8 @@ def main():
 
     try:
         from services import work_debrief
-        work_debrief.start_scanner()
+        if not _rt.standby():
+            work_debrief.start_scanner()
     except Exception as e:
         log.emit("work_debrief_boot_failed", f"{type(e).__name__}: {e}")
 

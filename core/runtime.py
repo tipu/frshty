@@ -405,6 +405,14 @@ def mark_killed_invocations() -> None:
     )
 
 
+def standby() -> bool:
+    """FRSHTY_STANDBY=1 runs the board and its database only. No worker,
+    dispatcher, beat, cron or recurring schedule starts, so a second copy of
+    an instance shows its tasks and never acts on a ticket, a PR or a
+    message that the live copy also acts on."""
+    return os.environ.get("FRSHTY_STANDBY", "") == "1"
+
+
 def start_events(
     instance_configs: list[dict],
     db_path: Path = DEFAULT_DB_PATH,
@@ -458,6 +466,13 @@ def start_events(
         except Exception as e:
             log.emit("preflight_error",
                      f"preflight stage crashed: {type(e).__name__}: {e}")
+
+        if standby():
+            log.emit("events_standby",
+                     f"event system in standby: {len(instance_configs)} instance(s), "
+                     f"no workers, dispatcher, beat or cron")
+            _started = True
+            return _instances  # type: ignore[return-value]
 
         _seed_recurring_schedules(instance_configs)
 
