@@ -20,6 +20,7 @@ import jsonschema
 import core.db as _db
 import core.lsp_gate as lsp_gate
 import core.log as log
+from core.standby import standby
 import core.redact as redact
 import core.state as _state
 from core.job_logs import active_live_log_path, active_live_pid_path
@@ -1199,21 +1200,29 @@ def configure(config: dict) -> None:
 
 def run_thinking(prompt: str, *, cwd: Path | None = None,
                  timeout: int = 600, **kwargs) -> str | None:
+    if standby():
+        return None
     return _get_provider().thinking(prompt, cwd=cwd, timeout=timeout, **kwargs)
 
 
 def run_balanced(prompt: str, *, worktree: Path | None = None,
                  tools: list[str] | None = None, timeout: int = 600,
                  **kwargs) -> str | None:
+    if standby():
+        return None
     return _get_provider().balanced(prompt, worktree=worktree, tools=tools,
                                     timeout=timeout, **kwargs)
 
 
 def run_agentic(prompt: str, *, cwd: Path, timeout: int = 1200, **kwargs) -> str | None:
+    if standby():
+        return None
     return _get_provider().agentic(prompt, cwd=cwd, timeout=timeout, **kwargs)
 
 
 def run_fast(prompt: str, *, timeout: int = 120, **kwargs) -> str | None:
+    if standby():
+        return None
     return _get_provider().fast(prompt, timeout=timeout, **kwargs)
 
 
@@ -1273,6 +1282,8 @@ def run_external_model(cmd: list[str], *, fn_name: str, model: str, prompt: str,
     `transcript_file` for debugging — callers must read the returned text, not
     the transcript. Vendor usage limits do NOT trip the shared Claude guard;
     they surface to the caller via validate_model_output instead."""
+    if standby():
+        return None, None
     if output_schema is not None:
         with tempfile.TemporaryDirectory(prefix="frshty-schema-") as tmp:
             schema_file = Path(tmp) / "schema.json"

@@ -6,6 +6,7 @@ from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+import core.llm as llm
 import core.runtime as runtime
 from web.middleware import StandbyGuard
 
@@ -86,3 +87,15 @@ def test_without_standby_writes_and_websockets_pass(monkeypatch):
     assert client.post("/run").json() == {"ran": True}
     with client.websocket_connect("/term") as ws:
         assert ws.receive_text() == "hi"
+
+
+def test_standby_runs_no_model(monkeypatch):
+    monkeypatch.setenv("FRSHTY_STANDBY", "1")
+    monkeypatch.setattr(llm, "_get_provider", lambda: pytest.fail("a model ran in standby"))
+    monkeypatch.setattr(llm.subprocess, "run", lambda *a, **k: pytest.fail("a model CLI ran in standby"))
+    monkeypatch.setattr(llm.subprocess, "Popen", lambda *a, **k: pytest.fail("a model CLI ran in standby"))
+    assert llm.run_fast("p") is None
+    assert llm.run_balanced("p") is None
+    assert llm.run_thinking("p") is None
+    assert llm.run_agentic("p", cwd=Path(".")) is None
+    assert llm.run_external_model(["codex"], fn_name="f", model="m", prompt="p") == (None, None)
