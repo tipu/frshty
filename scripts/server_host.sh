@@ -279,12 +279,14 @@ front() {
     remote docker run -d --restart unless-stopped --name frshty-caddy --network host \
         -e "CADDYFILE=$caddyfile" --entrypoint sh caddy:2 -c \
         'printf "%s\n" "$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile'
-    remote sh -c 'ufw --force reset >/dev/null && ufw default deny incoming >/dev/null && ufw default allow outgoing >/dev/null &&
-        ufw allow 22/tcp >/dev/null && ufw allow 80/tcp >/dev/null && ufw --force enable >/dev/null && ufw status verbose'
+    remote setsid -w sh -c 'ufw --force reset >/dev/null && ufw default deny incoming >/dev/null && ufw default allow outgoing >/dev/null &&
+        ufw allow 22/tcp >/dev/null && ufw allow 80/tcp >/dev/null && ufw --force enable >/dev/null && ufw status verbose' < /dev/null
 }
 
 tunnel() {
     local name=$1 port=$2 target=$3 unit
+    [[ $port =~ ^[0-9]+$ && $target =~ ^[A-Za-z0-9.-]+:[0-9]+$ && $SERVER =~ ^[A-Za-z0-9._@-]+$ ]] \
+        || { echo "tunnel: port, target host:port or SERVER has a character it does not take" >&2; exit 1; }
     unit="frshty-tunnel-$name.service"
     mkdir -p "$HOME/.config/systemd/user"
     cat > "$HOME/.config/systemd/user/$unit" <<EOF

@@ -3,11 +3,36 @@ from uuid import uuid4
 
 from starlette.responses import JSONResponse
 
+from core.standby import standby
 from services import usage
 from web.state import _disabled_hosts, multi_apply_host, multi_reset
 
 
+READ_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+class StandbyGuard:
+    """In standby, refuse every request that can change state or start work:
+    each method but GET, HEAD and OPTIONS, and every websocket, such as a
+    terminal that would resume an agent."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if standby() and scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1013})
+            return
+        if standby() and scope["type"] == "http" and scope["method"] not in READ_METHODS:
+            response = JSONResponse({"error": "this instance runs in standby and only shows its board"},
+                                    status_code=503)
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 def install(app):
+    app.add_middleware(StandbyGuard)
     @app.middleware("http")
     async def revalidate_static(request, call_next):
         """Make the browser check /static before reusing it.

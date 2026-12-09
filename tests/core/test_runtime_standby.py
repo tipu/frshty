@@ -2,8 +2,12 @@ import threading
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI, WebSocket
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 import core.runtime as runtime
+from web.middleware import StandbyGuard
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 
@@ -42,3 +46,43 @@ def test_without_standby_the_worker_pool_starts(tmp_path, monkeypatch, fresh_run
     assert not runtime.standby()
     assert runtime.pool() is not None
     assert runtime._dispatcher is not None
+
+
+def guarded_app():
+    app = FastAPI()
+
+    @app.get("/board")
+    def board():
+        return {"ok": True}
+
+    @app.post("/run")
+    def run_work():
+        return {"ran": True}
+
+    @app.websocket("/term")
+    async def term(ws: WebSocket):
+        await ws.accept()
+        await ws.send_text("hi")
+        await ws.close()
+
+    app.add_middleware(StandbyGuard)
+    return app
+
+
+def test_standby_serves_reads_and_refuses_writes_and_websockets(monkeypatch):
+    monkeypatch.setenv("FRSHTY_STANDBY", "1")
+    client = TestClient(guarded_app())
+    assert client.get("/board").status_code == 200
+    assert client.post("/run").status_code == 503
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/term") as ws:
+            ws.receive_text()
+
+
+def test_without_standby_writes_and_websockets_pass(monkeypatch):
+
+    monkeypatch.delenv("FRSHTY_STANDBY", raising=False)
+    client = TestClient(guarded_app())
+    assert client.post("/run").json() == {"ran": True}
+    with client.websocket_connect("/term") as ws:
+        assert ws.receive_text() == "hi"

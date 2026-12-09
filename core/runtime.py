@@ -19,6 +19,7 @@ import core.drain as drain
 import core.log as log
 from core.git_util import own_worktree_root
 from core.paths import db_path
+from core.standby import standby
 import core.queue as q
 import core.scheduler as scheduler
 import core.slack_capture as slack_capture
@@ -403,14 +404,6 @@ def mark_killed_invocations() -> None:
         "WHERE status IN ('running','queued') AND function_name != 'work_task'",
         (datetime.now(timezone.utc).isoformat(),),
     )
-
-
-def standby() -> bool:
-    """FRSHTY_STANDBY=1 runs the board and its database only. No worker,
-    dispatcher, beat, cron or recurring schedule starts, so a second copy of
-    an instance shows its tasks and never acts on a ticket, a PR or a
-    message that the live copy also acts on."""
-    return os.environ.get("FRSHTY_STANDBY", "") == "1"
 
 
 def start_events(
