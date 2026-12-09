@@ -40,7 +40,10 @@
 # tunnel installs a user systemd unit on this machine that forwards
 #        127.0.0.1:<port> on the server to <target> on this network over ssh.
 #
-# BASIC_USER and BASIC_PASS set the basic auth login of `front`.
+# BASIC_USER and BASIC_PASS set the basic auth login of `front`. HOST_LABEL
+# (default "server") ends the title of the ssh key an instance adds to its
+# GitHub or Bitbucket account, e.g. frshty-personal-server, so the key names
+# the machine it lives on.
 set -euo pipefail
 
 : "${SERVER:?set SERVER, e.g. root@203.0.113.7}"
@@ -247,7 +250,7 @@ run() {
         -e "FRSHTY_TIMEZONE=${FRSHTY_TIMEZONE:-America/Los_Angeles}" \
         -e "FRSHTY_WORKER_COUNT=${workers:-3}" -e "FRSHTY_MAX_CONCURRENT_LLM=${llm:-9}" \
         -e FRSHTY_CODE_DIR=/app -e "GVOICE_PROFILE_DIR=$state/gvoice" "${extra[@]}" \
-        -e "FRSHTY_STANDBY=$standby" \
+        -e "FRSHTY_STANDBY=$standby" -e "FRSHTY_HOST_LABEL=${HOST_LABEL:-server}" \
         --memory 32g --memory-swap 32g --tmpfs /tmp:rw,exec,nosuid,nodev,size=8g,mode=1777 \
         "$IMAGE" "/app/config/$key.toml" --port "$port" --host 127.0.0.1 < /dev/null
 }

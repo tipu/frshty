@@ -9,6 +9,7 @@ key on disk and on the account and adds nothing.
 Every failure is fatal. An instance that starts without a registered key looks
 healthy and then fails every fetch and push, which is worse than not starting.
 """
+import os
 import subprocess
 from pathlib import Path
 
@@ -191,7 +192,8 @@ def bootstrap(config: dict, ssh_dir: Path, gh_token: str) -> dict:
     platform = config["job"]["platform"]
     line = ensure_key(ssh_dir, key)
     write_ssh_config(ssh_dir)
-    title = f"frshty-{key}"
+    label = os.environ.get("FRSHTY_HOST_LABEL", "").strip()
+    title = f"frshty-{key}-{label}" if label else f"frshty-{key}"
     if platform == "github":
         github = config.get("github") or {}
         state = register_github(gh_token, github.get("account", ""), title, line)
