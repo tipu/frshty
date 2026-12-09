@@ -21,7 +21,8 @@
 #        secrets, totp and aws directories, and the model CLI logins.
 #        It stops the server container first.
 # config writes one config file into frshty-<key>-config, for an instance
-#        that has no state on the operator machine.
+#        that has no state on the operator machine, and writes its GH_TOKEN
+#        and [container] env_file to the server's env file for the instance.
 # workspace creates the instance's workspace root in its home volume, copies
 #        the small files at the top of the workspace and of its projects
 #        directory, and clones each project and each [workspace] repos entry
@@ -145,21 +146,32 @@ d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
     for name in ssh secrets totp aws; do
         [ -d "$base/$name" ] && dirs+=("$name")
     done
-    tar -c -C "$base" --transform 's|^ssh|.ssh|;s|^secrets|.secrets|;s|^totp|.totp|;s|^aws|.aws|' "${dirs[@]}" \
-        | volume_tar "frshty-$key-home" "$HOME"
+    if [ ${#dirs[@]} -gt 0 ]; then
+        tar -c -C "$base" --transform 's|^ssh|.ssh|;s|^secrets|.secrets|;s|^totp|.totp|;s|^aws|.aws|' "${dirs[@]}" \
+            | volume_tar "frshty-$key-home" "$HOME"
+    fi
     local homes=() wanted=(.claude .codex .gemini .claude.json .gitconfig .config/opencode
                            .local/share/opencode/auth.json)
-    for name in llm.claude.config_dir llm.codex.config_dir llm.codex.env.CODEX_HOME llm.codex.home; do
+    for name in llm.claude.config_dir llm.claude.env.CLAUDE_CONFIG_DIR llm.codex.config_dir \
+                llm.codex.env.CODEX_HOME llm.codex.home; do
         name=$(expand "$(toml "$cfg" "$name")")
         [ -n "$name" ] && wanted+=("${name#"$HOME"/}")
     done
     for name in "${wanted[@]}"; do
         [ -e "$HOME/$name" ] && homes+=("$name")
     done
-    tar -c -C "$HOME" "${CLI_EXCLUDES[@]}" "${homes[@]}" | volume_tar "frshty-$key-home" "$HOME"
+    if [ ${#homes[@]} -gt 0 ]; then
+        tar -c -C "$HOME" "${CLI_EXCLUDES[@]}" "${homes[@]}" | volume_tar "frshty-$key-home" "$HOME"
+    fi
+    write_env "$key" "$cfg" "$base/env"
+    echo "seed: $key copied"
+}
+
+write_env() {
+    local key=$1 cfg=$2 own=${3:-} name envfile
     remote sh -c 'install -d -m700 "$1" && : > "$1/$2.env" && chmod 600 "$1/$2.env"' sh "$SECRETS_DIR" "$key"
     envfile=$(expand "$(toml "$cfg" container.env_file)")
-    for name in "$base/env" "$envfile"; do
+    for name in "$own" "$envfile"; do
         if [ -n "$name" ] && [ -f "$name" ]; then
             append_env "$key" < "$name"
         fi
@@ -167,7 +179,6 @@ d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
     if [ "$(toml "$cfg" job.platform)" = github ]; then
         printf 'GH_TOKEN=%s\n' "$(gh auth token --user "$(toml "$cfg" github.account)")" | append_env "$key"
     fi
-    echo "seed: $key copied"
 }
 
 workspace() {
@@ -265,7 +276,7 @@ front() {
     remote docker run -d --restart unless-stopped --name frshty-caddy --network host \
         -e "CADDYFILE=$caddyfile" --entrypoint sh caddy:2 -c \
         'printf "%s\n" "$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile'
-    remote sh -c 'ufw default deny incoming >/dev/null && ufw default allow outgoing >/dev/null &&
+    remote sh -c 'ufw --force reset >/dev/null && ufw default deny incoming >/dev/null && ufw default allow outgoing >/dev/null &&
         ufw allow 22/tcp >/dev/null && ufw allow 80/tcp >/dev/null && ufw --force enable >/dev/null && ufw status verbose'
 }
 
@@ -298,7 +309,7 @@ esac
 case "${1:-}" in
     build) build ;;
     seed) seed "${2:?key}" ;;
-    config) config_volume "${2:?key}" "${3:?config file}" ;;
+    config) config_volume "${2:?key}" "${3:?config file}" && write_env "$2" "$3" ;;
     workspace) workspace "${2:?key}" ;;
     run) run "${2:?key}" ;;
     front) front ;;
