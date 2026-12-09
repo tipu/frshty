@@ -10,7 +10,8 @@
 #   SERVER=root@203.0.113.7 scripts/server_host.sh run tifaixware
 #   SERVER=root@203.0.113.7 PEERS=peers.toml scripts/server_host.sh front
 #   SERVER=root@203.0.113.7 scripts/server_host.sh tunnel sezixco 47100 10.0.0.20:7100
-#   SERVER=root@203.0.113.7 scripts/server_host.sh browser personal gvoice 64 9479 \
+#   SERVER=root@203.0.113.7 SOURCE=~/.frshty-containers/personal/state/gvoice \
+#       scripts/server_host.sh browser personal gvoice 64 9479 \
 #       .frshty-containers/personal/state/gvoice https://voice.google.com/u/0/messages
 #
 # build  builds frshty-instance:latest on the server from the committed HEAD
@@ -44,9 +45,10 @@
 # browser runs a real Chrome on a hidden Xvfb display in container
 #        frshty-<key>-<name>, from the instance image and its home volume, as
 #        user 1000 with host networking. <profile> is the Chrome profile path
-#        under the home directory. When this machine holds that profile, the
-#        command copies it into the home volume first; SOURCE=host:dir copies
-#        it from another ssh host instead. Chrome answers CDP on
+#        under the home directory. SOURCE=dir copies a profile on this machine
+#        into that path of the home volume first, and SOURCE=host:dir copies
+#        one from an ssh host. Without SOURCE the volume keeps its profile.
+#        Chrome answers CDP on
 #        127.0.0.1:<port>. The xauth file lies at
 #        <state>/<name>-xvfb/xauth, so the board's /vnc page lists the display.
 #        A browser named gvoice gives `run` the GVOICE_CDP_URL of the instance.
@@ -331,12 +333,12 @@ browser() {
                     --exclude='DawnCache' --exclude='GrShaderCache' --exclude='ShaderCache' --exclude='Crashpad')
     remote docker volume create "frshty-$key-home" >/dev/null < /dev/null
     remote sh -c 'docker rm -f "$1" >/dev/null 2>&1 || true' sh "$container" < /dev/null
-    if [ -n "${SOURCE:-}" ]; then
+    if [[ ${SOURCE:-} == *:* ]]; then
         src=${SOURCE#*:}
         ssh -o BatchMode=yes "${SOURCE%%:*}" "$(printf '%q ' tar -c -C "$src" "${excludes[@]}" .)" < /dev/null \
             | in_volume "frshty-$key-home" "$HOME" 0 'mkdir -p "$1" && tar -x -C "$1" && chown -R 1000:1000 "$1"' "$HOME/$profile"
-    elif [ -d "$HOME/$profile" ]; then
-        tar -c -C "$HOME/$profile" "${excludes[@]}" . \
+    elif [ -n "${SOURCE:-}" ]; then
+        tar -c -C "$SOURCE" "${excludes[@]}" . \
             | in_volume "frshty-$key-home" "$HOME" 0 'mkdir -p "$1" && tar -x -C "$1" && chown -R 1000:1000 "$1"' "$HOME/$profile"
     fi
     in_volume "frshty-$key-home" "$HOME" 0 'install -d -o 1000 -g 1000 "$1" "$2" "$3"' \
@@ -350,8 +352,10 @@ auth=$1/xauth
 rm -f "$auth" && touch "$auth" && chmod 600 "$auth"
 xauth -f "$auth" add ":$2" . "$(od -An -N16 -tx1 /dev/urandom | tr -d " \n")"
 Xvfb ":$2" -auth "$auth" -nolisten tcp -screen 0 1600x1000x24 &
+xvfb=$!
 i=0
-until grep -q "@/tmp/.X11-unix/X$2\$" /proc/net/unix; do
+until [ -S "/tmp/.X11-unix/X$2" ]; do
+    kill -0 "$xvfb" 2>/dev/null || { echo "Xvfb :$2 exited; another process may hold the display" >&2; exit 1; }
     i=$((i+1)); [ $i -lt 40 ] || { echo "display :$2 did not come up" >&2; exit 1; }; sleep 0.5
 done
 rm -f "$4"/Singleton*
