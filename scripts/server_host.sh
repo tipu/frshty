@@ -175,6 +175,12 @@ expand() {
     esac
 }
 
+live_tar() {
+    local rc=0
+    tar "$@" || rc=$?
+    [ "$rc" -le 1 ]
+}
+
 volume_tar() {
     remote docker volume create "$1" >/dev/null < /dev/null
     in_volume "$1" "$2" 0 'tar -x -C "$1" && chown -R 1000:1000 "$1"' "$2"
@@ -224,7 +230,7 @@ d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
     remote docker volume create "frshty-$key-home" >/dev/null
     in_volume "frshty-$key-home" "$HOME" 0 'rm -f "$1-wal" "$1-shm"' \
         "$HOME/.frshty-containers/$key/state/frshty.db"
-    tar -c -C "$base/state" "${STATE_EXCLUDES[@]}" --transform "s|^\.|.frshty-containers/$key/state|" . \
+    live_tar -c -C "$base/state" "${STATE_EXCLUDES[@]}" --transform "s|^\.|.frshty-containers/$key/state|" . \
         | volume_tar "frshty-$key-home" "$HOME"
     tar -c -C "$tmp" --transform "s|^frshty.db|.frshty-containers/$key/state/frshty.db|" frshty.db \
         | volume_tar "frshty-$key-home" "$HOME"
@@ -233,7 +239,7 @@ d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
         [ -d "$base/$name" ] && dirs+=("$name")
     done
     if [ ${#dirs[@]} -gt 0 ]; then
-        tar -c -C "$base" --transform 's|^ssh|.ssh|;s|^secrets|.secrets|;s|^totp|.totp|;s|^aws|.aws|' "${dirs[@]}" \
+        live_tar -c -C "$base" --transform 's|^ssh|.ssh|;s|^secrets|.secrets|;s|^totp|.totp|;s|^aws|.aws|' "${dirs[@]}" \
             | volume_tar "frshty-$key-home" "$HOME"
     fi
     local homes=() wanted=(.claude .codex .gemini .claude.json .gitconfig .config/opencode
@@ -247,7 +253,7 @@ d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
         [ -e "$HOME/$name" ] && homes+=("$name")
     done
     if [ ${#homes[@]} -gt 0 ]; then
-        tar -c -C "$HOME" "${CLI_EXCLUDES[@]}" "${homes[@]}" | volume_tar "frshty-$key-home" "$HOME"
+        live_tar -c -C "$HOME" "${CLI_EXCLUDES[@]}" "${homes[@]}" | volume_tar "frshty-$key-home" "$HOME"
     fi
     write_env "$key" "$cfg" "$base/env"
     echo "seed: $key copied"
@@ -266,9 +272,17 @@ write_env() {
         printf 'GH_TOKEN=%s\n' "$(gh auth token --user "$(toml "$cfg" github.account)")" | append_env "$key"
     fi
     if [ -z "$(toml "$cfg" llm.claude.config_dir)" ]; then
-        remote sh -c '[ ! -f "$1" ] || sed -n "s/^export //;/^CLAUDE_CODE_OAUTH_TOKEN=/p" "$1" >> "$2"' \
+        remote sh -c '[ ! -f "$1" ] || sed -nE "s/^export //;s/^(CLAUDE_CODE_OAUTH_TOKEN=)([\"\x27]?)([^\"\x27]*)\\2[[:space:]]*\$/\\1\\3/p" "$1" >> "$2"' \
             sh "$CLAUDE_TOKEN_FILE" "$SECRETS_DIR/$key.env" < /dev/null
     fi
+}
+
+repo_top() {
+    local prefix top=${1%/}
+    prefix=$(git -C "$1" rev-parse --show-prefix 2>/dev/null) || return 1
+    prefix=${prefix%/}
+    [ -z "$prefix" ] || top=${top%/"$prefix"}
+    printf '%s\n' "$top"
 }
 
 workspace() {
@@ -293,9 +307,12 @@ workspace() {
     while IFS= read -r name; do
         [ -n "$name" ] && dirs+=("$root/$name")
     done < <(toml_list "$cfg" workspace.repos)
+    local slack_int
+    slack_int=$(expand "$(toml "$cfg" container.slack_int)")
+    [ -n "$slack_int" ] || slack_int="$HOME/Documents/dev/slack_int"
     while IFS= read -r name; do
         name=$(expand "$name")
-        dir=$(git -C "$name" rev-parse --show-toplevel 2>/dev/null) || { echo "workspace: $name is no git repository; skipped" >&2; continue; }
+        dir=$(repo_top "$name") || { echo "workspace: $name is no git repository; skipped" >&2; continue; }
         case "$dir" in
             "$HOME"/*) dirs+=("$dir") ;;
             *) echo "workspace: $dir lies outside $HOME, the home volume" >&2; exit 1 ;;
@@ -308,10 +325,15 @@ for path in ((c.get("work") or {}).get("projects") or {}).values():
         name=$(expand "$name")
         [ -d "$name" ] || continue
         case "$name" in "$HOME"/*) ;; *) echo "workspace: mount $name lies outside $HOME; skipped" >&2; continue ;; esac
-        if git -C "$name" rev-parse --show-toplevel >/dev/null 2>&1; then
-            dirs+=("$(git -C "$name" rev-parse --show-toplevel)")
+        if dir=$(repo_top "$name"); then
+            case "$dir" in
+                "$HOME"/*) dirs+=("$dir") ;;
+                *) echo "workspace: mount $dir lies outside $HOME; skipped" >&2 ;;
+            esac
+        elif [[ "$slack_int/" == "${name%/}/"* || "${name%/}/" == "$slack_int/"* ]]; then
+            echo "workspace: mount $name holds the slack_int checkout; skipped" >&2
         elif [ "$(du -sk "$name" | cut -f1)" -lt 65536 ]; then
-            tar -c -C "$name" . | in_volume "frshty-$key-home" "$HOME" 1000:1000 'mkdir -p "$1" && tar -x -C "$1"' "$name"
+            live_tar -c -C "$name" . | in_volume "frshty-$key-home" "$HOME" 1000:1000 'mkdir -p "$1" && tar -x -C "$1"' "$name"
             echo "workspace: $key has a copy of $name"
         else
             echo "workspace: mount $name holds 64 MB or more; skipped" >&2
@@ -319,7 +341,7 @@ for path in ((c.get("work") or {}).get("projects") or {}).values():
     done < <(toml_list "$cfg" container.mounts)
     for dir in "${sources[@]}"; do
         [ -d "$dir" ] || continue
-        find "$dir" -maxdepth 1 -type f -size -1M -printf '%f\n' | tar -c -C "$dir" -T - \
+        find "$dir" -maxdepth 1 -type f -size -1M -printf '%f\n' | live_tar -c -C "$dir" -T - \
             | in_volume "frshty-$key-home" "$HOME" 1000:1000 'mkdir -p "$1" && tar -x -C "$1"' "$dir"
     done
     for dir in "${dirs[@]}"; do
@@ -498,7 +520,7 @@ browser() {
         ssh -o BatchMode=yes "${SOURCE%%:*}" "$(printf '%q ' tar -c -C "$src" "${excludes[@]}" .)" < /dev/null \
             | in_volume "frshty-$key-home" "$HOME" 0 'mkdir -p "$1" && tar -x -C "$1" && chown -R 1000:1000 "$1"' "$HOME/$profile"
     elif [ -n "${SOURCE:-}" ]; then
-        tar -c -C "$SOURCE" "${excludes[@]}" . \
+        live_tar -c -C "$SOURCE" "${excludes[@]}" . \
             | in_volume "frshty-$key-home" "$HOME" 0 'mkdir -p "$1" && tar -x -C "$1" && chown -R 1000:1000 "$1"' "$HOME/$profile"
     fi
     in_volume "frshty-$key-home" "$HOME" 0 'install -d -o 1000 -g 1000 "$1" "$2" "$3" "$4"' \
@@ -574,7 +596,7 @@ for rowid, value in rows:
 d.commit()
 d.close()
 print(f"slack: re-encrypted {len(rows)} cookies for the basic password store")' "$SOURCE/Cookies" "$tmp/Cookies"
-        tar -c -C "$SOURCE" "${excludes[@]}" . \
+        live_tar -c -C "$SOURCE" "${excludes[@]}" . \
             | in_volume "frshty-$key-home" "$HOME" 0 'rm -rf "$1" && mkdir -p "$1" && tar -x -C "$1" && chown -R 1000:1000 "$1"' "$profile"
         tar -c -C "$tmp" Cookies | in_volume "frshty-$key-home" "$HOME" 0 'tar -x -C "$1" && chown -R 1000:1000 "$1"' "$profile"
     fi
@@ -597,12 +619,12 @@ DISPLAY=":$display" XAUTHORITY="$auth" exec /usr/lib/slack/slack --no-sandbox --
 }
 
 cutover() {
-    local key=$1 cfg="$ROOT/$1/config/$1.toml"
-    [ -f "$cfg" ] || { echo "cutover: $cfg does not exist" >&2; exit 1; }
-    python3 "$REPO/scripts/instance.py" down "$cfg"
-    seed "$key"
-    workspace "$key"
-    ACTIVE=1 run "$key"
+    local key=$1 local_cfg="$ROOT/$1/config/$1.toml"
+    [ -f "$local_cfg" ] || { echo "cutover: $local_cfg does not exist" >&2; exit 1; }
+    python3 "$REPO/scripts/instance.py" down "$local_cfg"
+    (seed "$key")
+    (workspace "$key")
+    (ACTIVE=1 run "$key")
     echo "cutover: $key runs on $SERVER and no longer on this machine"
 }
 
