@@ -10,9 +10,9 @@
 #   SERVER=root@203.0.113.7 scripts/server_host.sh run tifaixware
 #   SERVER=root@203.0.113.7 PEERS=peers.toml scripts/server_host.sh front
 #   SERVER=root@203.0.113.7 scripts/server_host.sh tunnel sezixco 47100 10.0.0.20:7100
-#   SERVER=root@203.0.113.7 SOURCE=~/.frshty-containers/personal/state/gvoice \
-#       scripts/server_host.sh browser personal gvoice 64 9479 \
-#       .frshty-containers/personal/state/gvoice https://voice.google.com/u/0/messages
+#   SERVER=root@203.0.113.7 scripts/server_host.sh browser personal 64 9222 \
+#       .config/frshty-browser https://www.upwork.com/nx/find-work/ https://voice.google.com/u/0/messages
+#   SERVER=root@203.0.113.7 scripts/server_host.sh view personal
 #
 # build  builds frshty-instance:latest on the server from the committed HEAD
 #        of this checkout. The image holds the code at /app and has the
@@ -42,16 +42,20 @@
 #        and makes the firewall deny every incoming port but 22 and 80.
 # tunnel installs a user systemd unit on this machine that forwards
 #        127.0.0.1:<port> on the server to <target> on this network over ssh.
-# browser runs a real Chrome on a hidden Xvfb display in container
-#        frshty-<key>-<name>, from the instance image and its home volume, as
-#        user 1000 with host networking. <profile> is the Chrome profile path
-#        under the home directory. SOURCE=dir copies a profile on this machine
-#        into that path of the home volume first, and SOURCE=host:dir copies
-#        one from an ssh host. Without SOURCE the volume keeps its profile.
-#        Chrome answers CDP on
-#        127.0.0.1:<port>. The xauth file lies at
-#        <state>/<name>-xvfb/xauth, so the board's /vnc page lists the display.
-#        A browser named gvoice gives `run` the GVOICE_CDP_URL of the instance.
+# browser runs one real Chrome on one hidden Xvfb display in container
+#        frshty-<key>-browser, from the instance image and its home volume, as
+#        user 1000 with host networking. It first removes every browser
+#        container of the instance, so one Chrome holds the display and port. <profile> is the Chrome profile path under the
+#        home directory, and it stays in the home volume, so a new container
+#        opens the same signed-in profile. SOURCE=dir copies a profile on this
+#        machine into that path of the home volume first, and SOURCE=host:dir
+#        copies one from an ssh host. Chrome opens each <url> in a tab and
+#        answers CDP on 127.0.0.1:<port>. x11vnc shows the display on
+#        127.0.0.1:<5900 + display> of the server. The xauth file lies at
+#        <state>/browser-xvfb/xauth, so the board's /vnc page lists the
+#        display. `run` gives the instance the GVOICE_CDP_URL of this Chrome.
+# view   forwards the VNC port of frshty-<key>-browser over ssh and opens
+#        vncviewer on this machine, so the operator can sign in by hand.
 #
 # BASIC_USER and BASIC_PASS set the basic auth login of `front`. HOST_LABEL
 # (default "server") ends the title of the ssh key an instance adds to its
@@ -250,7 +254,7 @@ run() {
     [ -n "$claude_dir" ] && extra=(-e "FRSHTY_CLAUDE_CONFIG_DIR=$claude_dir")
     local standby=1 gvoice=() cdp
     [ "${ACTIVE:-0}" = 1 ] && standby=0
-    cdp=$(remote docker ps -a --filter "name=^frshty-$key-gvoice\$" --format '{{.Label "frshty.cdp"}}' < /dev/null)
+    cdp=$(remote docker ps -a --filter "name=^frshty-$key-browser\$" --format '{{.Label "frshty.cdp"}}' < /dev/null)
     [ -n "$cdp" ] && gvoice=(-e "GVOICE_CDP_URL=http://127.0.0.1:$cdp")
     remote sh -c 'install -d -m700 "$1" && touch "$1/$2.env" && chmod 600 "$1/$2.env"' sh "$SECRETS_DIR" "$key"
     remote docker volume create "frshty-$key-home" >/dev/null
@@ -324,15 +328,20 @@ EOF
 }
 
 browser() {
-    local key=$1 name=$2 display=$3 port=$4 profile=${5#/} url=$6
-    [[ $name =~ ^[a-z0-9-]+$ && $display =~ ^[0-9]+$ && $port =~ ^[0-9]+$ && $profile =~ ^[A-Za-z0-9._/-]+$ && $profile != *..* ]] \
-        || { echo "browser: name, display, port or profile has a character it does not take" >&2; exit 1; }
-    case "$url" in https://*) ;; *) echo "browser: the url must start with https://" >&2; exit 1 ;; esac
-    local container="frshty-$key-$name" state="$HOME/.frshty-containers/$key/state" src
+    local key=$1 display=$2 port=$3 profile=${4#/}
+    shift 4
+    [[ $display =~ ^[0-9]+$ && $port =~ ^[0-9]+$ && $profile =~ ^[A-Za-z0-9._/-]+$ && $profile != *..* ]] \
+        || { echo "browser: display, port or profile has a character it does not take" >&2; exit 1; }
+    local url
+    for url in "$@"; do
+        case "$url" in https://*) ;; *) echo "browser: every url must start with https://" >&2; exit 1 ;; esac
+    done
+    local container="frshty-$key-browser" state="$HOME/.frshty-containers/$key/state" src
     local excludes=(--exclude='Singleton*' --exclude='Cache' --exclude='Code Cache' --exclude='GPUCache'
                     --exclude='DawnCache' --exclude='GrShaderCache' --exclude='ShaderCache' --exclude='Crashpad')
     remote docker volume create "frshty-$key-home" >/dev/null < /dev/null
-    remote sh -c 'docker rm -f "$1" >/dev/null 2>&1 || true' sh "$container" < /dev/null
+    remote sh -c 'docker ps -aq --filter "label=frshty.instance=$1" --filter label=frshty.cdp | xargs -r docker rm -f >/dev/null
+        docker rm -f "$2" >/dev/null 2>&1 || true' sh "$key" "$container" < /dev/null
     if [[ ${SOURCE:-} == *:* ]]; then
         src=${SOURCE#*:}
         ssh -o BatchMode=yes "${SOURCE%%:*}" "$(printf '%q ' tar -c -C "$src" "${excludes[@]}" .)" < /dev/null \
@@ -341,28 +350,46 @@ browser() {
         tar -c -C "$SOURCE" "${excludes[@]}" . \
             | in_volume "frshty-$key-home" "$HOME" 0 'mkdir -p "$1" && tar -x -C "$1" && chown -R 1000:1000 "$1"' "$HOME/$profile"
     fi
-    in_volume "frshty-$key-home" "$HOME" 0 'install -d -o 1000 -g 1000 "$1" "$2" "$3"' \
-        "$HOME/.frshty-containers/$key" "$state" "$state/$name-xvfb" < /dev/null
+    in_volume "frshty-$key-home" "$HOME" 0 'install -d -o 1000 -g 1000 "$1" "$2" "$3" "$4"' \
+        "$HOME/.frshty-containers/$key" "$state" "$state/browser-xvfb" "$HOME/$profile" < /dev/null
     remote docker run -d --restart unless-stopped --name "$container" --network host --init \
-        --label "frshty.instance=$key" --label "frshty.cdp=$port" --user 1000:1000 \
+        --label "frshty.instance=$key" --label "frshty.cdp=$port" --label "frshty.display=$display" --user 1000:1000 \
         -v "frshty-$key-home:$HOME" -e "HOME=$HOME" --shm-size 2g \
         --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=1777 --entrypoint sh "$IMAGE" -c '
 set -eu
-auth=$1/xauth
+auth=$1/xauth display=$2 port=$3 profile=$4
+shift 4
 rm -f "$auth" && touch "$auth" && chmod 600 "$auth"
-xauth -f "$auth" add ":$2" . "$(od -An -N16 -tx1 /dev/urandom | tr -d " \n")"
-Xvfb ":$2" -auth "$auth" -nolisten tcp -screen 0 1600x1000x24 &
+xauth -f "$auth" add ":$display" . "$(od -An -N16 -tx1 /dev/urandom | tr -d " \n")"
+Xvfb ":$display" -auth "$auth" -nolisten tcp -screen 0 1600x1000x24 &
 xvfb=$!
 i=0
-until [ -S "/tmp/.X11-unix/X$2" ]; do
-    kill -0 "$xvfb" 2>/dev/null || { echo "Xvfb :$2 exited; another process may hold the display" >&2; exit 1; }
-    i=$((i+1)); [ $i -lt 40 ] || { echo "display :$2 did not come up" >&2; exit 1; }; sleep 0.5
+until [ -S "/tmp/.X11-unix/X$display" ]; do
+    kill -0 "$xvfb" 2>/dev/null || { echo "Xvfb :$display exited; another process may hold the display" >&2; exit 1; }
+    i=$((i+1)); [ $i -lt 40 ] || { echo "display :$display did not come up" >&2; exit 1; }; sleep 0.5
 done
-rm -f "$4"/Singleton*
-DISPLAY=":$2" XAUTHORITY="$auth" exec google-chrome --user-data-dir="$4" --no-sandbox --password-store=basic \
-    --remote-debugging-port="$3" --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check \
-    --window-position=0,0 --window-size=1600,1000 "$5"' \
-        sh "$state/$name-xvfb" "$display" "$port" "$HOME/$profile" "$url" < /dev/null
+x11vnc -display ":$display" -auth "$auth" -localhost -rfbport $((5900 + display)) -forever -shared -nopw -quiet &
+rm -f "$profile"/Singleton*
+DISPLAY=":$display" XAUTHORITY="$auth" exec google-chrome --user-data-dir="$profile" --no-sandbox --password-store=basic \
+    --remote-debugging-port="$port" --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check \
+    --window-position=0,0 --window-size=1600,1000 "$@"' \
+        sh "$state/browser-xvfb" "$display" "$port" "$HOME/$profile" "$@" < /dev/null
+}
+
+view() {
+    local key=$1 display vnc tunnel
+    display=$(remote docker inspect --format '{{index .Config.Labels "frshty.display"}}' "frshty-$key-browser" < /dev/null)
+    [[ $display =~ ^[0-9]+$ ]] || { echo "view: frshty-$key-browser has no display label; rerun browser" >&2; exit 1; }
+    vnc=$((5900 + display))
+    ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -L "127.0.0.1:$vnc:127.0.0.1:$vnc" "$SERVER" < /dev/null &
+    tunnel=$!
+    trap "kill $tunnel 2>/dev/null || true" EXIT
+    local i=0
+    until (exec 3<>"/dev/tcp/127.0.0.1/$vnc") 2>/dev/null; do
+        kill -0 "$tunnel" 2>/dev/null || { echo "view: the ssh tunnel to port $vnc exited" >&2; exit 1; }
+        i=$((i+1)); [ $i -lt 40 ] || { echo "view: port $vnc did not open" >&2; exit 1; }; sleep 0.5
+    done
+    vncviewer "127.0.0.1::$vnc"
 }
 
 case "${2:-}" in
@@ -376,6 +403,8 @@ case "${1:-}" in
     run) run "${2:?key}" ;;
     front) front ;;
     tunnel) tunnel "${2:?name}" "${3:?port}" "${4:?target host:port}" ;;
-    browser) browser "${2:?key}" "${3:?name}" "${4:?display}" "${5:?cdp port}" "${6:?profile}" "${7:?url}" ;;
-    *) echo "usage: SERVER=root@host $0 build|seed <key>|config <key> <file>|workspace <key>|run <key>|front|tunnel <name> <port> <host:port>|browser <key> <name> <display> <port> <profile> <url>" >&2; exit 2 ;;
+    browser) [ $# -ge 6 ] || { echo "browser: give <key> <display> <cdp port> <profile> <url>..." >&2; exit 2; }
+             browser "${@:2}" ;;
+    view) view "${2:?key}" ;;
+    *) echo "usage: SERVER=root@host $0 build|seed <key>|config <key> <file>|workspace <key>|run <key>|front|tunnel <name> <port> <host:port>|browser <key> <display> <port> <profile> <url>...|view <key>" >&2; exit 2 ;;
 esac
