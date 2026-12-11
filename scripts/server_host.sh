@@ -54,8 +54,10 @@
 #        only the tokens of those workspaces. The instance gets the Docker
 #        socket of the server, and PATH finds agy and opencode in the home
 #        volume.
-# cutover stops the instance on this machine with instance.py down, then
-#        runs seed, workspace and run with ACTIVE=1, so the server copy
+# cutover runs seed and workspace while the instance still runs on this
+#        machine, so a failed step leaves it running here. Then it stops the
+#        instance on this machine with instance.py down, runs seed again for
+#        a database at rest, and runs the server copy with ACTIVE=1, so it
 #        takes over the work. Run it on this machine, not in the instance
 #        container, because down removes that container.
 # front  writes peers.toml into every config volume, runs the gateway on
@@ -347,8 +349,9 @@ for path in ((c.get("work") or {}).get("projects") or {}).values():
     for dir in "${dirs[@]}"; do
         url=$(git -C "$dir" remote get-url origin 2>/dev/null) || continue
         in_volume "frshty-$key-home" "$HOME" 1000:1000 \
-            'test -d "$1/.git" || git clone -q "$2" "$1"' "$dir" "$url" < /dev/null
-        echo "workspace: $key has $url at $dir"
+            'if [ -d "$1/.git" ]; then echo "workspace: $3 has $2 at $1"
+elif [ -d "$1" ] && [ -n "$(ls -A "$1")" ]; then echo "workspace: $1 holds files and no git repository; not cloned" >&2
+else git clone -q "$2" "$1" && echo "workspace: $3 has $2 at $1"; fi' "$dir" "$url" "$key" < /dev/null
     done
 }
 
@@ -621,9 +624,10 @@ DISPLAY=":$display" XAUTHORITY="$auth" exec /usr/lib/slack/slack --no-sandbox --
 cutover() {
     local key=$1 local_cfg="$ROOT/$1/config/$1.toml"
     [ -f "$local_cfg" ] || { echo "cutover: $local_cfg does not exist" >&2; exit 1; }
-    python3 "$REPO/scripts/instance.py" down "$local_cfg"
     (seed "$key")
     (workspace "$key")
+    python3 "$REPO/scripts/instance.py" down "$local_cfg"
+    (seed "$key")
     (ACTIVE=1 run "$key")
     echo "cutover: $key runs on $SERVER and no longer on this machine"
 }
