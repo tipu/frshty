@@ -1,5 +1,4 @@
 import time
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 from starlette.responses import JSONResponse
@@ -17,24 +16,14 @@ class StandbyGuard:
     """In standby, refuse every request that can change state or start work:
     each method but GET, HEAD and OPTIONS, and every websocket, such as a
     terminal that would resume an agent, except the VNC viewer of an X
-    display, which starts no work and lets the operator sign in to a browser.
-    The VNC viewer must come from a page of this host, so a page of another
-    site cannot drive the display with the operator's credentials."""
+    display, which starts no work and lets the operator sign in to a browser."""
 
     def __init__(self, app):
         self.app = app
 
-    @staticmethod
-    def _allowed_websocket(scope) -> bool:
-        if not scope["path"].startswith(STANDBY_WEBSOCKETS):
-            return False
-        headers = dict(scope.get("headers") or ())
-        host = headers.get(b"host", b"").decode("latin-1").lower()
-        origin = headers.get(b"origin", b"").decode("latin-1")
-        return bool(host) and urlsplit(origin).netloc.lower() == host
-
     async def __call__(self, scope, receive, send):
-        if standby() and scope["type"] == "websocket" and not self._allowed_websocket(scope):
+        if (standby() and scope["type"] == "websocket"
+                and not scope["path"].startswith(STANDBY_WEBSOCKETS)):
             await send({"type": "websocket.close", "code": 1013})
             return
         if standby() and scope["type"] == "http" and scope["method"] not in READ_METHODS:
