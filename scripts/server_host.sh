@@ -309,10 +309,15 @@ run() {
             "$SLACK_INT_HOST/messages/${dir##*/}" < /dev/null
         slack_mounts+=(-v "$SLACK_INT_HOST/messages/${dir##*/}:$dir")
     done < <(python3 -c 'import sys, tomllib
+from pathlib import Path
 s = tomllib.load(open(sys.argv[1], "rb")).get("slack") or {}
 for entry in [s] + list(s.get("workspaces") or []):
-    if entry.get("messages_dir"):
-        print(entry["messages_dir"].rstrip("/"))' "$cfg")
+    messages_dir = str(entry.get("messages_dir") or "").strip()
+    raw_path = str(entry.get("raw_path") or "").strip()
+    if raw_path and not messages_dir:
+        messages_dir = str(Path(raw_path).expanduser().parent)
+    if messages_dir:
+        print(Path(messages_dir).expanduser())' "$cfg")
     remote sh -c 'docker rm -f "$1" >/dev/null 2>&1 || true' sh "frshty-$key"
     remote docker run -d --restart unless-stopped --name "frshty-$key" --network host --init "${slack_mounts[@]}" \
         --label "frshty.instance=$key" --env-file "$SECRETS_DIR/$key.env" \
@@ -428,8 +433,12 @@ capture() {
         -e HOME=/tmp -v "$SLACK_INT_HOST:$SLACK_INT_HOST" -w "$SLACK_INT_HOST" --entrypoint mitmdump "$MITM_IMAGE" \
         --listen-host 127.0.0.1 -p "$CAPTURE_PORT" --set "confdir=$SLACK_INT_HOST/mitmproxy" \
         -s "$SLACK_INT_HOST/slack_capture.py" < /dev/null
-    remote sh -c 'i=0; until [ -s "$1" ]; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 0.5; done' sh "$ca" < /dev/null \
-        || { echo "capture: mitmdump wrote no CA certificate at $ca" >&2; exit 1; }
+    remote sh -c 'i=0
+until [ -s "$1" ] && ss -Hltnp "sport = :$2" | grep -q "\"mitmdump\""; do
+    [ "$(docker inspect -f "{{.State.Running}}" frshty-slack-capture)" = true ] || exit 1
+    i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 0.5
+done' sh "$ca" "$CAPTURE_PORT" < /dev/null \
+        || { echo "capture: mitmdump does not listen on 127.0.0.1:$CAPTURE_PORT or wrote no CA at $ca" >&2; exit 1; }
 }
 
 slack() {
