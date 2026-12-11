@@ -110,5 +110,14 @@ def test_standby_runs_no_model(monkeypatch):
 def test_standby_serves_the_vnc_websocket(monkeypatch):
     monkeypatch.setenv("FRSHTY_STANDBY", "1")
     client = TestClient(guarded_app())
-    with client.websocket_connect("/ws/vnc/:64") as ws:
+    with client.websocket_connect("/ws/vnc/:64", headers={"origin": "http://testserver"}) as ws:
         assert ws.receive_text() == ":64"
+
+
+@pytest.mark.parametrize("headers", [{}, {"origin": "https://evil.example"}, {"origin": "null"}])
+def test_standby_refuses_the_vnc_websocket_from_another_origin(monkeypatch, headers):
+    monkeypatch.setenv("FRSHTY_STANDBY", "1")
+    client = TestClient(guarded_app())
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws/vnc/:64", headers=headers) as ws:
+            ws.receive_text()
