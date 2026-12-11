@@ -20,17 +20,25 @@
 #        operator's home directory path, so every path in a config holds.
 # seed   copies one instance into its Docker volumes: frshty-<key>-home at
 #        the home directory and frshty-<key>-config at /app/config. It copies
-#        the config, the state directory without worktrees and package
-#        caches, a consistent copy of the database, the instance's ssh,
-#        secrets, totp and aws directories, and the model CLI logins.
-#        It stops the server container first.
+#        the config, the state directory without worktrees, package caches
+#        and Xvfb auth directories, a consistent copy of the database, the
+#        instance's ssh, secrets, totp and aws directories, the model CLI logins, and the
+#        agy and opencode binaries. When the server runs frshty-<key>-browser,
+#        the copied config names that Chrome's CDP port as its gvoice_cdp_url.
+#        It stops the server container first. An instance without
+#        [llm.claude] config_dir gets the CLAUDE_CODE_OAUTH_TOKEN of
+#        /root/.claude-token.sh on the server, so its claude login does not
+#        share a rotating refresh token with this machine.
 # config writes one config file into frshty-<key>-config, for an instance
 #        that has no state on the operator machine, and writes its GH_TOKEN
 #        and [container] env_file to the server's env file for the instance.
 # workspace creates the instance's workspace root in its home volume, copies
 #        the small files at the top of the workspace and of its projects
-#        directory, and clones each project and each [workspace] repos entry
-#        there from its origin with the instance's own ssh key. Run it after
+#        directory, and clones each project, each [workspace] repos entry and
+#        each [work.projects] repository there from its origin with the
+#        instance's own ssh key. It copies each [container] mounts directory
+#        that is no git repository and holds less than 64 MB, and names each
+#        larger one it skips. Run it after
 #        seed and before run, because the container checks git access to
 #        every repository when it boots.
 # run    creates the instance container from its volumes. The container
@@ -40,7 +48,16 @@
 #        no work twice. ACTIVE=1 runs the instance in full. Every slack
 #        messages_dir of the config gets a bind mount of
 #        /srv/slack_int/messages/<last part of messages_dir>, so the instance
-#        reads the capture of its own workspaces only.
+#        reads the capture of its own workspaces only. With a [slack]
+#        workspace or a listed workspace, the slack_int checkout of the
+#        instance gets send.py, resolve_user.py and a tokens.json that holds
+#        only the tokens of those workspaces. The instance gets the Docker
+#        socket of the server, and PATH finds agy and opencode in the home
+#        volume.
+# cutover stops the instance on this machine with instance.py down, then
+#        runs seed, workspace and run with ACTIVE=1, so the server copy
+#        takes over the work. Run it on this machine, not in the instance
+#        container, because down removes that container.
 # front  writes peers.toml into every config volume, runs the gateway on
 #        127.0.0.1:7130, runs Caddy on port 80 with basic auth in front of it,
 #        and makes the firewall deny every incoming port but 22 and 80.
@@ -94,10 +111,11 @@ SLACK_INT_HOST=/srv/slack_int
 CAPTURE_PORT=8899
 ROOT="$HOME/.frshty-containers"
 SECRETS_DIR=/root/frshty
+CLAUDE_TOKEN_FILE=/root/.claude-token.sh
 GATEWAY_PORT=7130
 STATE_EXCLUDES=(--exclude='./.pnpm-store' --exclude='./worktrees' --exclude='./orphaned-worktrees'
                 --exclude='./gvoice' --exclude='./frshty.db' --exclude='./frshty.db-*'
-                --exclude='./BOOT-*' --exclude='./*/frshty.db-wal' --exclude='./*/frshty.db-shm')
+                --exclude='./BOOT-*' --exclude='./*-xvfb' --exclude='./*/frshty.db-wal' --exclude='./*/frshty.db-shm')
 CLI_EXCLUDES=(--exclude='projects' --exclude='file-history' --exclude='cache' --exclude='session-env'
               --exclude='debug' --exclude='shell-snapshots' --exclude='paste-cache' --exclude='downloads'
               --exclude='backups' --exclude='sessions' --exclude='packages' --exclude='log'
@@ -195,7 +213,14 @@ s = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 d = sqlite3.connect(sys.argv[2])
 s.backup(d)
 d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
-    config_volume "$key" "$cfg"
+    local cdp
+    cdp=$(remote docker ps -a --filter "name=^frshty-$key-browser\$" --format '{{.Label "frshty.cdp"}}' < /dev/null)
+    if [ -n "$cdp" ]; then
+        sed -E "s|^([[:space:]]*gvoice_cdp_url[[:space:]]*=[[:space:]]*).*|\1\"http://127.0.0.1:$cdp\"|" "$cfg" > "$tmp/$key.toml"
+        config_volume "$key" "$tmp/$key.toml"
+    else
+        config_volume "$key" "$cfg"
+    fi
     remote docker volume create "frshty-$key-home" >/dev/null
     in_volume "frshty-$key-home" "$HOME" 0 'rm -f "$1-wal" "$1-shm"' \
         "$HOME/.frshty-containers/$key/state/frshty.db"
@@ -212,7 +237,7 @@ d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
             | volume_tar "frshty-$key-home" "$HOME"
     fi
     local homes=() wanted=(.claude .codex .gemini .claude.json .gitconfig .config/opencode
-                           .local/share/opencode/auth.json)
+                           .local/share/opencode/auth.json .local/bin/agy .opencode/bin/opencode)
     for name in llm.claude.config_dir llm.claude.env.CLAUDE_CONFIG_DIR llm.codex.config_dir \
                 llm.codex.env.CODEX_HOME llm.codex.home; do
         name=$(expand "$(toml "$cfg" "$name")")
@@ -240,6 +265,10 @@ write_env() {
     if [ "$(toml "$cfg" job.platform)" = github ]; then
         printf 'GH_TOKEN=%s\n' "$(gh auth token --user "$(toml "$cfg" github.account)")" | append_env "$key"
     fi
+    if [ -z "$(toml "$cfg" llm.claude.config_dir)" ]; then
+        remote sh -c '[ ! -f "$1" ] || sed -n "s/^export //;/^CLAUDE_CODE_OAUTH_TOKEN=/p" "$1" >> "$2"' \
+            sh "$CLAUDE_TOKEN_FILE" "$SECRETS_DIR/$key.env" < /dev/null
+    fi
 }
 
 workspace() {
@@ -264,6 +293,30 @@ workspace() {
     while IFS= read -r name; do
         [ -n "$name" ] && dirs+=("$root/$name")
     done < <(toml_list "$cfg" workspace.repos)
+    while IFS= read -r name; do
+        name=$(expand "$name")
+        dir=$(git -C "$name" rev-parse --show-toplevel 2>/dev/null) || { echo "workspace: $name is no git repository; skipped" >&2; continue; }
+        case "$dir" in
+            "$HOME"/*) dirs+=("$dir") ;;
+            *) echo "workspace: $dir lies outside $HOME, the home volume" >&2; exit 1 ;;
+        esac
+    done < <(python3 -c 'import sys, tomllib
+c = tomllib.load(open(sys.argv[1], "rb"))
+for path in ((c.get("work") or {}).get("projects") or {}).values():
+    print(path)' "$cfg")
+    while IFS= read -r name; do
+        name=$(expand "$name")
+        [ -d "$name" ] || continue
+        case "$name" in "$HOME"/*) ;; *) echo "workspace: mount $name lies outside $HOME; skipped" >&2; continue ;; esac
+        if git -C "$name" rev-parse --show-toplevel >/dev/null 2>&1; then
+            dirs+=("$(git -C "$name" rev-parse --show-toplevel)")
+        elif [ "$(du -sk "$name" | cut -f1)" -lt 65536 ]; then
+            tar -c -C "$name" . | in_volume "frshty-$key-home" "$HOME" 1000:1000 'mkdir -p "$1" && tar -x -C "$1"' "$name"
+            echo "workspace: $key has a copy of $name"
+        else
+            echo "workspace: mount $name holds 64 MB or more; skipped" >&2
+        fi
+    done < <(toml_list "$cfg" container.mounts)
     for dir in "${sources[@]}"; do
         [ -d "$dir" ] || continue
         find "$dir" -maxdepth 1 -type f -size -1M -printf '%f\n' | tar -c -C "$dir" -T - \
@@ -318,8 +371,48 @@ for entry in [s] + list(s.get("workspaces") or []):
         messages_dir = str(Path(raw_path).expanduser().parent)
     if messages_dir:
         print(Path(messages_dir).expanduser())' "$cfg")
+    local slack_int tokens="$SLACK_INT_HOST/instances/$key/tokens.json" rc=0
+    slack_int=$(expand "$(toml "$cfg" container.slack_int)")
+    [ -n "$slack_int" ] || slack_int="$HOME/Documents/dev/slack_int"
+    remote python3 -c 'import json, os, sys, tomllib
+c = tomllib.loads(sys.stdin.read())
+s = c.get("slack") or {}
+mine = str(s.get("workspace") or "")
+listed = [str(e.get("workspace") or "") for e in s.get("workspaces") or []]
+listed += [str(n) for n in s.get("client_workspaces") or []]
+listed = [n for n in dict.fromkeys(listed) if n and n != mine]
+if not mine and not listed:
+    sys.exit(3)
+try:
+    tokens = json.load(open(os.path.join(sys.argv[1], "tokens.json")))
+except (OSError, ValueError) as e:
+    sys.exit(f"run: cannot read {sys.argv[1]}/tokens.json: {e}")
+if mine and mine not in tokens:
+    sys.exit(f"run: {sys.argv[1]}/tokens.json has no token for workspace {mine!r}")
+out = {n: tokens[n] for n in [mine] + listed if n and n in tokens}
+for n in listed:
+    if n not in tokens:
+        print(f"run: {sys.argv[1]}/tokens.json has no token for workspace {n!r}", file=sys.stderr)
+os.makedirs(os.path.dirname(sys.argv[2]), mode=0o700, exist_ok=True)
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(out, f)
+for p in (os.path.dirname(os.path.dirname(sys.argv[2])), os.path.dirname(sys.argv[2]), sys.argv[2]):
+    os.chown(p, 1000, 1000)' "$SLACK_INT_HOST" "$tokens" < "$cfg" || rc=$?
+    if [ "$rc" = 0 ]; then
+        slack_mounts+=(-v "$tokens:$slack_int/tokens.json:ro")
+        for name in send.py resolve_user.py; do
+            slack_mounts+=(-v "$SLACK_INT_HOST/$name:$slack_int/$name:ro")
+        done
+    elif [ "$rc" != 3 ]; then
+        exit 1
+    fi
+    local sock_gid
+    sock_gid=$(remote stat -c %g /var/run/docker.sock < /dev/null)
     remote sh -c 'docker rm -f "$1" >/dev/null 2>&1 || true' sh "frshty-$key"
     remote docker run -d --restart unless-stopped --name "frshty-$key" --network host --init "${slack_mounts[@]}" \
+        -v /var/run/docker.sock:/var/run/docker.sock --group-add "$sock_gid" \
+        -e "PATH=$HOME/.local/bin:$HOME/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
         --label "frshty.instance=$key" --env-file "$SECRETS_DIR/$key.env" \
         -v "frshty-$key-home:$HOME" -v "frshty-$key-config:/app/config" \
         -e "HOME=$HOME" -e "FRSHTY_ROOT=$state" -e "FRSHTY_DB=$state/frshty.db" \
@@ -503,6 +596,16 @@ DISPLAY=":$display" XAUTHORITY="$auth" exec /usr/lib/slack/slack --no-sandbox --
         sh "$state/slack-xvfb" "$display" "$CAPTURE_PORT" < /dev/null
 }
 
+cutover() {
+    local key=$1 cfg="$ROOT/$1/config/$1.toml"
+    [ -f "$cfg" ] || { echo "cutover: $cfg does not exist" >&2; exit 1; }
+    python3 "$REPO/scripts/instance.py" down "$cfg"
+    seed "$key"
+    workspace "$key"
+    ACTIVE=1 run "$key"
+    echo "cutover: $key runs on $SERVER and no longer on this machine"
+}
+
 view() {
     local key=$1 display vnc tunnel
     display=$(remote docker inspect --format '{{index .Config.Labels "frshty.display"}}' "frshty-$key-browser" < /dev/null)
@@ -534,5 +637,6 @@ case "${1:-}" in
              browser "${@:2}" ;;
     slack) slack "${2:?key}" "${3:?display}" ;;
     view) view "${2:?key}" ;;
-    *) echo "usage: SERVER=root@host $0 build|seed <key>|config <key> <file>|workspace <key>|run <key>|front|tunnel <name> <port> <host:port>|browser <key> <display> <port> <profile> <url>...|slack <key> <display>|view <key>" >&2; exit 2 ;;
+    cutover) cutover "${2:?key}" ;;
+    *) echo "usage: SERVER=root@host $0 build|seed <key>|config <key> <file>|workspace <key>|run <key>|front|tunnel <name> <port> <host:port>|browser <key> <display> <port> <profile> <url>...|slack <key> <display>|view <key>|cutover <key>" >&2; exit 2 ;;
 esac
