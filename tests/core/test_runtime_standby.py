@@ -66,6 +66,12 @@ def guarded_app():
         await ws.send_text("hi")
         await ws.close()
 
+    @app.websocket("/ws/vnc/{display}")
+    async def vnc(ws: WebSocket, display: str):
+        await ws.accept()
+        await ws.send_text(display)
+        await ws.close()
+
     app.add_middleware(StandbyGuard)
     return app
 
@@ -99,3 +105,10 @@ def test_standby_runs_no_model(monkeypatch):
     assert llm.run_thinking("p") is None
     assert llm.run_agentic("p", cwd=Path(".")) is None
     assert llm.run_external_model(["codex"], fn_name="f", model="m", prompt="p") == (None, None)
+
+
+def test_standby_serves_the_vnc_websocket(monkeypatch):
+    monkeypatch.setenv("FRSHTY_STANDBY", "1")
+    client = TestClient(guarded_app())
+    with client.websocket_connect("/ws/vnc/:64") as ws:
+        assert ws.receive_text() == ":64"
