@@ -116,7 +116,8 @@ sys.path.insert(0, str(REPO))
 import core.git_util as git_util  # noqa: E402  (needs the path above)
 import core.drain as drain  # noqa: E402
 IMAGE = "frshty-instance:latest"
-GATEWAY = "frshty-gateway"
+GATEWAY = "gateway"
+LEGACY_GATEWAY = "frshty-gateway"
 HOME = Path.home()
 CONTAINERS_ROOT = Path(os.environ.get("FRSHTY_CONTAINERS") or HOME / ".frshty-containers")
 SEED_DIR = "/run/frshty/seed"
@@ -601,6 +602,11 @@ def gateway_args(port: int) -> list[str]:
             IMAGE, "/app/gateway.py", "--port", str(port)]
 
 
+def container_id(name: str) -> str:
+    return subprocess.run(["docker", "ps", "-aq", "--filter", f"name=^{name}$"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
 def instance_containers() -> list[str]:
     r = subprocess.run(["docker", "ps", "--filter", "label=frshty.instance",
                         "--format", "{{.Names}}"], capture_output=True, text=True, check=True)
@@ -640,8 +646,9 @@ def reload(timeout: float = drain.DRAIN_SECONDS + 120) -> int:
                 failed.append(name)
                 break
             time.sleep(1)
-    gateway = subprocess.run(["docker", "ps", "-aq", "--filter", f"name=^{GATEWAY}$"],
-                             capture_output=True, text=True, check=True).stdout.strip()
+    if container_id(LEGACY_GATEWAY) and not container_id(GATEWAY):
+        subprocess.run(["docker", "rename", LEGACY_GATEWAY, GATEWAY], capture_output=True)
+    gateway = container_id(GATEWAY)
     if gateway and subprocess.run(["docker", "restart", GATEWAY], capture_output=True).returncode != 0:
         failed.append(GATEWAY)
     if failed:
@@ -758,9 +765,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "ensure":
         return ensure()
     if args.action == "gateway-up":
-        subprocess.run(["docker", "rm", "-f", GATEWAY], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", GATEWAY, LEGACY_GATEWAY], capture_output=True)
         return subprocess.run(gateway_args(args.port)).returncode
     if args.action == "gateway-down":
+        subprocess.run(["docker", "rm", "-f", LEGACY_GATEWAY], capture_output=True)
         return subprocess.run(["docker", "rm", "-f", GATEWAY]).returncode
     if not args.config:
         parser.error(f"{args.action} needs a config path")
