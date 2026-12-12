@@ -12,6 +12,7 @@
 #   SERVER=root@203.0.113.7 scripts/server_host.sh tunnel sezixco 47100 10.0.0.20:7100
 #   SERVER=root@203.0.113.7 scripts/server_host.sh browser personal 64 9222 \
 #       .config/frshty-browser https://www.upwork.com/nx/find-work/ https://voice.google.com/u/0/messages
+#   SERVER=root@203.0.113.7 SOURCE=~/.config/Slack scripts/server_host.sh slack personal 70
 #   SERVER=root@203.0.113.7 scripts/server_host.sh view personal
 #
 # build  builds frshty-instance:latest on the server from the committed HEAD
@@ -36,7 +37,10 @@
 #        listens on 127.0.0.1 only. It runs in standby (FRSHTY_STANDBY=1): the
 #        board shows the instance's tasks, and no worker, beat or cron acts on
 #        a ticket, a PR or a message, so a copy that also runs elsewhere does
-#        no work twice. ACTIVE=1 runs the instance in full.
+#        no work twice. ACTIVE=1 runs the instance in full. Every slack
+#        messages_dir of the config gets a bind mount of
+#        /srv/slack_int/messages/<last part of messages_dir>, so the instance
+#        reads the capture of its own workspaces only.
 # front  writes peers.toml into every config volume, runs the gateway on
 #        127.0.0.1:7130, runs Caddy on port 80 with basic auth in front of it,
 #        and makes the firewall deny every incoming port but 22 and 80.
@@ -54,6 +58,24 @@
 #        127.0.0.1:<5900 + display> of the server. The xauth file lies at
 #        <state>/browser-xvfb/xauth, so the board's /vnc page lists the
 #        display. `run` gives the instance the GVOICE_CDP_URL of this Chrome.
+# slack  runs the Slack desktop app on one hidden Xvfb display in container
+#        frshty-<key>-slack, from image frshty-slack:latest, which adds the
+#        slack-desktop package of SLACK_VERSION (default 4.49.89) to the
+#        instance image. The profile lies at ~/.config/Slack in the home
+#        volume. SOURCE=dir replaces it with a copy of a signed-in Slack
+#        profile on this machine, without caches. Slack on this machine
+#        encrypts its cookies with a key from the desktop keyring, and the
+#        server has no keyring, so the copy re-encrypts every cookie for the
+#        basic password store. The key comes from SLACK_SAFE_STORAGE, or else
+#        from KWallet entry "Chromium Safe Storage". The xauth file lies at
+#        <state>/slack-xvfb/xauth, so the board's /vnc page lists the display.
+#        Slack sends its traffic through mitmdump in container
+#        frshty-slack-capture on 127.0.0.1:8899 of the server. mitmdump runs
+#        slack_capture.py of the slack_int checkout (SLACK_INT_SOURCE, default
+#        ~/Documents/dev/slack_int, at its committed HEAD) from /srv/slack_int
+#        on the server disk, so it writes tokens.json and
+#        messages/<workspace>/ there. Slack trusts the mitmdump CA through
+#        the NSS database in its home directory.
 # view   forwards the VNC port of frshty-<key>-browser over ssh and opens
 #        vncviewer on this machine, so the operator can sign in by hand.
 #
@@ -66,6 +88,10 @@ set -euo pipefail
 : "${SERVER:?set SERVER, e.g. root@203.0.113.7}"
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 IMAGE=frshty-instance:latest
+SLACK_IMAGE=frshty-slack:latest
+MITM_IMAGE=mitmproxy/mitmproxy:12.2.1
+SLACK_INT_HOST=/srv/slack_int
+CAPTURE_PORT=8899
 ROOT="$HOME/.frshty-containers"
 SECRETS_DIR=/root/frshty
 GATEWAY_PORT=7130
@@ -77,6 +103,21 @@ CLI_EXCLUDES=(--exclude='projects' --exclude='file-history' --exclude='cache' --
               --exclude='backups' --exclude='sessions' --exclude='packages' --exclude='log'
               --exclude='logs_*.sqlite*' --exclude='generated_images' --exclude='tmp'
               --exclude='history.jsonl' --exclude='*.lock')
+
+XVFB_SH='
+set -eu
+auth=$1/xauth display=$2
+rm -f "$auth" && touch "$auth" && chmod 600 "$auth"
+xauth -f "$auth" add ":$display" . "$(od -An -N16 -tx1 /dev/urandom | tr -d " \n")"
+Xvfb ":$display" -auth "$auth" -nolisten tcp -screen 0 1600x1000x24 &
+xvfb=$!
+i=0
+until [ -S "/tmp/.X11-unix/X$display" ]; do
+    kill -0 "$xvfb" 2>/dev/null || { echo "Xvfb :$display exited; another process may hold the display" >&2; exit 1; }
+    i=$((i+1)); [ $i -lt 40 ] || { echo "display :$display did not come up" >&2; exit 1; }; sleep 0.5
+done
+x11vnc -display ":$display" -auth "$auth" -localhost -rfbport $((5900 + display)) -forever -shared -nopw -quiet &
+'
 
 remote() {
     local cmd
@@ -260,8 +301,25 @@ run() {
     remote docker volume create "frshty-$key-home" >/dev/null
     in_volume "frshty-$key-home" "$HOME" 0 'install -d -o 1000 -g 1000 "$1" "$2" "$3"' \
         "$HOME/.frshty-containers" "$HOME/.frshty-containers/$key" "$state" < /dev/null
+    local slack_mounts=() dir
+    while IFS= read -r dir; do
+        [[ $dir == /* && $dir != *..* && $dir =~ ^[A-Za-z0-9._/-]+$ ]] \
+            || { echo "run: $cfg names a slack messages_dir that is not a plain absolute path: $dir" >&2; exit 1; }
+        remote install -d -o 1000 -g 1000 -m 700 "$SLACK_INT_HOST" "$SLACK_INT_HOST/messages" \
+            "$SLACK_INT_HOST/messages/${dir##*/}" < /dev/null
+        slack_mounts+=(-v "$SLACK_INT_HOST/messages/${dir##*/}:$dir")
+    done < <(python3 -c 'import sys, tomllib
+from pathlib import Path
+s = tomllib.load(open(sys.argv[1], "rb")).get("slack") or {}
+for entry in [s] + list(s.get("workspaces") or []):
+    messages_dir = str(entry.get("messages_dir") or "").strip()
+    raw_path = str(entry.get("raw_path") or "").strip()
+    if raw_path and not messages_dir:
+        messages_dir = str(Path(raw_path).expanduser().parent)
+    if messages_dir:
+        print(Path(messages_dir).expanduser())' "$cfg")
     remote sh -c 'docker rm -f "$1" >/dev/null 2>&1 || true' sh "frshty-$key"
-    remote docker run -d --restart unless-stopped --name "frshty-$key" --network host --init \
+    remote docker run -d --restart unless-stopped --name "frshty-$key" --network host --init "${slack_mounts[@]}" \
         --label "frshty.instance=$key" --env-file "$SECRETS_DIR/$key.env" \
         -v "frshty-$key-home:$HOME" -v "frshty-$key-config:/app/config" \
         -e "HOME=$HOME" -e "FRSHTY_ROOT=$state" -e "FRSHTY_DB=$state/frshty.db" \
@@ -355,25 +413,94 @@ browser() {
     remote docker run -d --restart unless-stopped --name "$container" --network host --init \
         --label "frshty.instance=$key" --label "frshty.cdp=$port" --label "frshty.display=$display" --user 1000:1000 \
         -v "frshty-$key-home:$HOME" -e "HOME=$HOME" --shm-size 2g \
-        --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=1777 --entrypoint sh "$IMAGE" -c '
-set -eu
-auth=$1/xauth display=$2 port=$3 profile=$4
+        --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=1777 --entrypoint sh "$IMAGE" -c "$XVFB_SH"'
+port=$3 profile=$4
 shift 4
-rm -f "$auth" && touch "$auth" && chmod 600 "$auth"
-xauth -f "$auth" add ":$display" . "$(od -An -N16 -tx1 /dev/urandom | tr -d " \n")"
-Xvfb ":$display" -auth "$auth" -nolisten tcp -screen 0 1600x1000x24 &
-xvfb=$!
-i=0
-until [ -S "/tmp/.X11-unix/X$display" ]; do
-    kill -0 "$xvfb" 2>/dev/null || { echo "Xvfb :$display exited; another process may hold the display" >&2; exit 1; }
-    i=$((i+1)); [ $i -lt 40 ] || { echo "display :$display did not come up" >&2; exit 1; }; sleep 0.5
-done
-x11vnc -display ":$display" -auth "$auth" -localhost -rfbport $((5900 + display)) -forever -shared -nopw -quiet &
 rm -f "$profile"/Singleton*
 DISPLAY=":$display" XAUTHORITY="$auth" exec google-chrome --user-data-dir="$profile" --no-sandbox --password-store=basic \
     --remote-debugging-port="$port" --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check \
     --window-position=0,0 --window-size=1600,1000 "$@"' \
         sh "$state/browser-xvfb" "$display" "$port" "$HOME/$profile" "$@" < /dev/null
+}
+
+capture() {
+    local src=${SLACK_INT_SOURCE:-$HOME/Documents/dev/slack_int} ca="$SLACK_INT_HOST/mitmproxy/mitmproxy-ca-cert.pem"
+    remote install -d -o 1000 -g 1000 -m 700 "$SLACK_INT_HOST" "$SLACK_INT_HOST/messages" "$SLACK_INT_HOST/mitmproxy" < /dev/null
+    git -C "$src" archive --format=tar HEAD \
+        | remote setpriv --reuid 1000 --regid 1000 --clear-groups tar -x -m -C "$SLACK_INT_HOST"
+    remote sh -c 'docker rm -f frshty-slack-capture >/dev/null 2>&1 || true' < /dev/null
+    remote docker run -d --restart unless-stopped --name frshty-slack-capture --network host --init --user 1000:1000 \
+        -e HOME=/tmp -v "$SLACK_INT_HOST:$SLACK_INT_HOST" -w "$SLACK_INT_HOST" --entrypoint mitmdump "$MITM_IMAGE" \
+        --listen-host 127.0.0.1 -p "$CAPTURE_PORT" --set "confdir=$SLACK_INT_HOST/mitmproxy" \
+        -s "$SLACK_INT_HOST/slack_capture.py" < /dev/null
+    remote sh -c 'i=0
+until [ -s "$1" ] && ss -Hltnp "sport = :$2" | grep -q "\"mitmdump\""; do
+    [ "$(docker inspect -f "{{.State.Running}}" frshty-slack-capture)" = true ] || exit 1
+    i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 0.5
+done' sh "$ca" "$CAPTURE_PORT" < /dev/null \
+        || { echo "capture: mitmdump does not listen on 127.0.0.1:$CAPTURE_PORT or wrote no CA at $ca" >&2; exit 1; }
+}
+
+slack() {
+    local key=$1 display=$2 version=${SLACK_VERSION:-4.49.89}
+    [[ $display =~ ^[0-9]+$ && $version =~ ^[0-9.]+$ ]] \
+        || { echo "slack: display or SLACK_VERSION has a character it does not take" >&2; exit 1; }
+    local container="frshty-$key-slack" state="$HOME/.frshty-containers/$key/state" profile="$HOME/.config/Slack" tmp
+    local excludes=(--exclude='./Singleton*' --exclude='./Cookies' --exclude='./Cookies-*' --exclude='./Cache'
+                    --exclude='./Code Cache' --exclude='./GPUCache' --exclude='./Dawn*' --exclude='./Crashpad'
+                    --exclude='./logs' --exclude='./sentry' --exclude='./Service Worker/CacheStorage')
+    printf 'FROM %s\nUSER root\nRUN curl -fsSL -o /tmp/slack.deb https://downloads.slack-edge.com/desktop-releases/linux/x64/%s/slack-desktop-%s-amd64.deb && apt-get update && apt-get install -y --no-install-recommends /tmp/slack.deb libnss3-tools && rm -rf /tmp/slack.deb /var/lib/apt/lists/*\n' \
+        "$IMAGE" "$version" "$version" | remote docker build -q -t "$SLACK_IMAGE" -
+    remote docker volume create "frshty-$key-home" >/dev/null < /dev/null
+    remote sh -c 'docker rm -f "$1" >/dev/null 2>&1 || true' sh "$container" < /dev/null
+    capture
+    if [ -n "${SOURCE:-}" ]; then
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' RETURN
+        [ -n "${SLACK_SAFE_STORAGE:-}" ] \
+            || SLACK_SAFE_STORAGE=$(kwallet-query -r "Chromium Safe Storage" -f "Chromium Keys" kdewallet)
+        SLACK_SAFE_STORAGE=$SLACK_SAFE_STORAGE python3 -c 'import hashlib, os, sqlite3, sys
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+def key(password):
+    return hashlib.pbkdf2_hmac("sha1", password, b"saltysalt", 1, 16)
+old, new, iv = key(os.environ["SLACK_SAFE_STORAGE"].encode()), key(b"peanuts"), b" " * 16
+s = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+d = sqlite3.connect(sys.argv[2])
+s.backup(d)
+s.close()
+rows = d.execute("select rowid, encrypted_value from cookies where substr(encrypted_value, 1, 3) = ?", (b"v11",)).fetchall()
+for rowid, value in rows:
+    c = Cipher(algorithms.AES(old), modes.CBC(iv)).decryptor()
+    u = padding.PKCS7(128).unpadder()
+    plain = u.update(c.update(value[3:]) + c.finalize()) + u.finalize()
+    p = padding.PKCS7(128).padder()
+    e = Cipher(algorithms.AES(new), modes.CBC(iv)).encryptor()
+    d.execute("update cookies set encrypted_value = ? where rowid = ?",
+              (b"v10" + e.update(p.update(plain) + p.finalize()) + e.finalize(), rowid))
+d.commit()
+d.close()
+print(f"slack: re-encrypted {len(rows)} cookies for the basic password store")' "$SOURCE/Cookies" "$tmp/Cookies"
+        tar -c -C "$SOURCE" "${excludes[@]}" . \
+            | in_volume "frshty-$key-home" "$HOME" 0 'rm -rf "$1" && mkdir -p "$1" && tar -x -C "$1" && chown -R 1000:1000 "$1"' "$profile"
+        tar -c -C "$tmp" Cookies | in_volume "frshty-$key-home" "$HOME" 0 'tar -x -C "$1" && chown -R 1000:1000 "$1"' "$profile"
+    fi
+    in_volume "frshty-$key-home" "$HOME" 0 'install -d -o 1000 -g 1000 "$1" "$2" "$3" "$4"' \
+        "$HOME/.frshty-containers/$key" "$state" "$state/slack-xvfb" "$profile" < /dev/null
+    remote docker run -d --restart unless-stopped --name "$container" --network host --init \
+        --label "frshty.instance=$key" --label "frshty.display=$display" --user 1000:1000 \
+        -v "frshty-$key-home:$HOME" -e "HOME=$HOME" --shm-size 2g \
+        -v "$SLACK_INT_HOST/mitmproxy/mitmproxy-ca-cert.pem:/etc/slack-capture-ca.pem:ro" \
+        --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=1777 --entrypoint sh "$SLACK_IMAGE" -c "$XVFB_SH"'
+nss="$HOME/.pki/nssdb"
+mkdir -p "$nss"
+[ -f "$nss/cert9.db" ] || certutil -N -d "sql:$nss" --empty-password
+certutil -D -d "sql:$nss" -n slack-capture 2>/dev/null || true
+certutil -A -d "sql:$nss" -n slack-capture -t C,, -i /etc/slack-capture-ca.pem
+rm -f "$HOME/.config/Slack"/Singleton*
+DISPLAY=":$display" XAUTHORITY="$auth" exec /usr/lib/slack/slack --no-sandbox --password-store=basic \
+    --proxy-server="http://127.0.0.1:$3"' \
+        sh "$state/slack-xvfb" "$display" "$CAPTURE_PORT" < /dev/null
 }
 
 view() {
@@ -405,6 +532,7 @@ case "${1:-}" in
     tunnel) tunnel "${2:?name}" "${3:?port}" "${4:?target host:port}" ;;
     browser) [ $# -ge 6 ] || { echo "browser: give <key> <display> <cdp port> <profile> <url>..." >&2; exit 2; }
              browser "${@:2}" ;;
+    slack) slack "${2:?key}" "${3:?display}" ;;
     view) view "${2:?key}" ;;
-    *) echo "usage: SERVER=root@host $0 build|seed <key>|config <key> <file>|workspace <key>|run <key>|front|tunnel <name> <port> <host:port>|browser <key> <display> <port> <profile> <url>...|view <key>" >&2; exit 2 ;;
+    *) echo "usage: SERVER=root@host $0 build|seed <key>|config <key> <file>|workspace <key>|run <key>|front|tunnel <name> <port> <host:port>|browser <key> <display> <port> <profile> <url>...|slack <key> <display>|view <key>" >&2; exit 2 ;;
 esac
