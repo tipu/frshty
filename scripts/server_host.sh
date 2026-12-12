@@ -66,8 +66,9 @@
 # tunnel installs a user systemd unit on this machine that forwards
 #        127.0.0.1:<port> on the server to <target> on this network over ssh.
 # browser runs one real Chrome on one hidden Xvfb display in container
-#        <key>-browser, from the instance image and its home volume, as
-#        user 1000 with host networking. It first removes every browser
+#        <key>-browser, from the instance image, as user 1000 with host
+#        networking. The container mounts two paths of the home volume only:
+#        the profile and <state>/browser-xvfb. It first removes every browser
 #        container of the instance, so one Chrome holds the display and port. <profile> is the Chrome profile path under the
 #        home directory, and it stays in the home volume, so a new container
 #        opens the same signed-in profile. SOURCE=dir copies a profile on this
@@ -506,8 +507,8 @@ EOF
 browser() {
     local key=$1 display=$2 port=$3 profile=${4#/}
     shift 4
-    [[ $display =~ ^[0-9]+$ && $port =~ ^[0-9]+$ && $profile =~ ^[A-Za-z0-9._/-]+$ && $profile != *..* ]] \
-        || { echo "browser: display, port or profile has a character it does not take" >&2; exit 1; }
+    [[ $display =~ ^[0-9]+$ && $port =~ ^[0-9]+$ && $profile =~ ^([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$ && $profile != *..* && /$profile/ != */./* && $HOME =~ ^/[A-Za-z0-9._/-]+$ ]] \
+        || { echo "browser: display, port, profile or HOME has a character it does not take" >&2; exit 1; }
     local url
     for url in "$@"; do
         case "$url" in https://*) ;; *) echo "browser: every url must start with https://" >&2; exit 1 ;; esac
@@ -530,7 +531,9 @@ browser() {
         "$HOME/.frshty-containers/$key" "$state" "$state/browser-xvfb" "$HOME/$profile" < /dev/null
     remote docker run -d --restart unless-stopped --name "$container" --network host --init \
         --label "frshty.instance=$key" --label "frshty.cdp=$port" --label "frshty.display=$display" --user 1000:1000 \
-        -v "frshty-$key-home:$HOME" -e "HOME=$HOME" --shm-size 2g \
+        --mount "type=volume,src=frshty-$key-home,dst=$HOME/$profile,volume-subpath=$profile" \
+        --mount "type=volume,src=frshty-$key-home,dst=$state/browser-xvfb,volume-subpath=${state#"$HOME"/}/browser-xvfb" \
+        -e "HOME=$HOME" --shm-size 2g \
         --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=1777 --entrypoint sh "$IMAGE" -c "$XVFB_SH"'
 port=$3 profile=$4
 shift 4
