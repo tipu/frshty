@@ -792,3 +792,24 @@ class TestScopedPrune:
         assert str(theirs) not in locks
         assert locks.get(str(foreign)) == "operator"
         assert str(repo) not in locks
+
+
+class TestKeyTitle:
+    def _titles(self, monkeypatch, tmp_path):
+        seen = []
+        monkeypatch.setattr(ssh_keys, "ensure_key", lambda ssh_dir, key: PUB)
+        monkeypatch.setattr(ssh_keys, "write_ssh_config", lambda ssh_dir: None)
+        monkeypatch.setattr(ssh_keys, "verify_git", lambda config: [])
+        monkeypatch.setattr(ssh_keys, "register_github",
+                            lambda token, login, title, line: seen.append(title) or "created")
+        ssh_keys.bootstrap({"job": {"key": "personal", "platform": "github"},
+                            "github": {"account": "octocat"}}, tmp_path, "t")
+        return seen
+
+    def test_the_title_names_the_host_label(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("FRSHTY_HOST_LABEL", "colo")
+        assert self._titles(monkeypatch, tmp_path) == ["frshty-personal-colo"]
+
+    def test_without_a_label_the_title_is_the_instance(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("FRSHTY_HOST_LABEL", raising=False)
+        assert self._titles(monkeypatch, tmp_path) == ["frshty-personal"]

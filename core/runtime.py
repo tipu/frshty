@@ -19,6 +19,7 @@ import core.drain as drain
 import core.log as log
 from core.git_util import own_worktree_root
 from core.paths import db_path
+from core.standby import standby
 import core.queue as q
 import core.scheduler as scheduler
 import core.slack_capture as slack_capture
@@ -458,6 +459,13 @@ def start_events(
         except Exception as e:
             log.emit("preflight_error",
                      f"preflight stage crashed: {type(e).__name__}: {e}")
+
+        if standby():
+            log.emit("events_standby",
+                     f"event system in standby: {len(instance_configs)} instance(s), "
+                     f"no workers, dispatcher, beat or cron")
+            _started = True
+            return _instances  # type: ignore[return-value]
 
         _seed_recurring_schedules(instance_configs)
 

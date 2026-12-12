@@ -1,0 +1,323 @@
+#!/usr/bin/env bash
+# Run frshty instances on a rented server, with nothing mounted from the
+# server's disk. Run this script on the operator machine, which holds the
+# instance configs under ~/.frshty-containers.
+#
+#   SERVER=root@203.0.113.7 scripts/server_host.sh build
+#   SERVER=root@203.0.113.7 scripts/server_host.sh seed tifaixware
+#   SERVER=root@203.0.113.7 scripts/server_host.sh config personal path/to/personal.toml
+#   SERVER=root@203.0.113.7 scripts/server_host.sh workspace tifaixware
+#   SERVER=root@203.0.113.7 scripts/server_host.sh run tifaixware
+#   SERVER=root@203.0.113.7 PEERS=peers.toml scripts/server_host.sh front
+#   SERVER=root@203.0.113.7 scripts/server_host.sh tunnel sezixco 47100 10.0.0.20:7100
+#
+# build  builds frshty-instance:latest on the server from the committed HEAD
+#        of this checkout. The image holds the code at /app and has the
+#        operator's home directory path, so every path in a config holds.
+# seed   copies one instance into its Docker volumes: frshty-<key>-home at
+#        the home directory and frshty-<key>-config at /app/config. It copies
+#        the config, the state directory without worktrees and package
+#        caches, a consistent copy of the database, the instance's ssh,
+#        secrets, totp and aws directories, and the model CLI logins.
+#        It stops the server container first.
+# config writes one config file into frshty-<key>-config, for an instance
+#        that has no state on the operator machine, and writes its GH_TOKEN
+#        and [container] env_file to the server's env file for the instance.
+# workspace creates the instance's workspace root in its home volume, copies
+#        the small files at the top of the workspace and of its projects
+#        directory, and clones each project and each [workspace] repos entry
+#        there from its origin with the instance's own ssh key. Run it after
+#        seed and before run, because the container checks git access to
+#        every repository when it boots.
+# run    creates the instance container from its volumes. The container
+#        listens on 127.0.0.1 only. It runs in standby (FRSHTY_STANDBY=1): the
+#        board shows the instance's tasks, and no worker, beat or cron acts on
+#        a ticket, a PR or a message, so a copy that also runs elsewhere does
+#        no work twice. ACTIVE=1 runs the instance in full.
+# front  writes peers.toml into every config volume, runs the gateway on
+#        127.0.0.1:7130, runs Caddy on port 80 with basic auth in front of it,
+#        and makes the firewall deny every incoming port but 22 and 80.
+# tunnel installs a user systemd unit on this machine that forwards
+#        127.0.0.1:<port> on the server to <target> on this network over ssh.
+#
+# BASIC_USER and BASIC_PASS set the basic auth login of `front`. HOST_LABEL
+# (default "server") ends the title of the ssh key an instance adds to its
+# GitHub or Bitbucket account, e.g. frshty-personal-server, so the key names
+# the machine it lives on.
+set -euo pipefail
+
+: "${SERVER:?set SERVER, e.g. root@203.0.113.7}"
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+IMAGE=frshty-instance:latest
+ROOT="$HOME/.frshty-containers"
+SECRETS_DIR=/root/frshty
+GATEWAY_PORT=7130
+STATE_EXCLUDES=(--exclude='./.pnpm-store' --exclude='./worktrees' --exclude='./orphaned-worktrees'
+                --exclude='./gvoice' --exclude='./frshty.db' --exclude='./frshty.db-*'
+                --exclude='./BOOT-*' --exclude='./*/frshty.db-wal' --exclude='./*/frshty.db-shm')
+CLI_EXCLUDES=(--exclude='projects' --exclude='file-history' --exclude='cache' --exclude='session-env'
+              --exclude='debug' --exclude='shell-snapshots' --exclude='paste-cache' --exclude='downloads'
+              --exclude='backups' --exclude='sessions' --exclude='packages' --exclude='log'
+              --exclude='logs_*.sqlite*' --exclude='generated_images' --exclude='tmp'
+              --exclude='history.jsonl' --exclude='*.lock')
+
+remote() {
+    local cmd
+    printf -v cmd '%q ' "$@"
+    ssh -o BatchMode=yes "$SERVER" "$cmd"
+}
+
+in_volume() {
+    local volume=$1 dest=$2 user=$3 script=$4
+    shift 4
+    remote docker run --rm -i --user "$user" --entrypoint sh -e "HOME=$HOME" \
+        -v "$volume:$dest" "$IMAGE" -c "$script" sh "$@"
+}
+
+toml() {
+    python3 -c 'import sys, tomllib
+c = tomllib.load(open(sys.argv[1], "rb"))
+for part in sys.argv[2].split("."):
+    c = c.get(part) if isinstance(c, dict) else None
+print("" if c is None else c)' "$1" "$2"
+}
+
+toml_list() {
+    python3 -c 'import sys, tomllib
+c = tomllib.load(open(sys.argv[1], "rb"))
+for part in sys.argv[2].split("."):
+    c = c.get(part) if isinstance(c, dict) else None
+for item in c or []:
+    print(item if isinstance(item, str) else item.get("name", ""))' "$1" "$2"
+}
+
+expand() {
+    case "$1" in
+        "~") printf '%s\n' "$HOME" ;;
+        "~/"*) printf '%s\n' "$HOME/${1#\~/}" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+volume_tar() {
+    remote docker volume create "$1" >/dev/null < /dev/null
+    in_volume "$1" "$2" 0 'tar -x -C "$1" && chown -R 1000:1000 "$1"' "$2"
+}
+
+build() {
+    local hook
+    hook=$(python3 -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import scripts.instance as i
+print(i.hook_dir())' "$REPO")
+    git -C "$REPO" archive --format=tar HEAD | remote docker build -q -t "$IMAGE" \
+        --build-arg HOST_UID=1000 --build-arg HOST_GID=1000 --build-arg "HOST_HOME=$HOME" \
+        --build-arg "HOOK_DIR=$hook" -
+}
+
+config_volume() {
+    local key=$1 file=$2
+    tar -c -C "$(dirname "$file")" --transform "s|^$(basename "$file")\$|$key.toml|" "$(basename "$file")" \
+        | volume_tar "frshty-$key-config" /app/config
+}
+
+append_env() {
+    remote sh -c 'cat >> "$1"' sh "$SECRETS_DIR/$1.env"
+}
+
+seed() {
+    local key=$1 base="$ROOT/$1" cfg tmp name envfile
+    cfg="$base/config/$key.toml"
+    [ -f "$cfg" ] || { echo "seed: $cfg does not exist" >&2; exit 1; }
+    remote sh -c 'docker rm -f "$1" >/dev/null 2>&1 || true' sh "frshty-$key"
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' RETURN
+    python3 -c 'import sqlite3, sys
+s = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+d = sqlite3.connect(sys.argv[2])
+s.backup(d)
+d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
+    config_volume "$key" "$cfg"
+    remote docker volume create "frshty-$key-home" >/dev/null
+    in_volume "frshty-$key-home" "$HOME" 0 'rm -f "$1-wal" "$1-shm"' \
+        "$HOME/.frshty-containers/$key/state/frshty.db"
+    tar -c -C "$base/state" "${STATE_EXCLUDES[@]}" --transform "s|^\.|.frshty-containers/$key/state|" . \
+        | volume_tar "frshty-$key-home" "$HOME"
+    tar -c -C "$tmp" --transform "s|^frshty.db|.frshty-containers/$key/state/frshty.db|" frshty.db \
+        | volume_tar "frshty-$key-home" "$HOME"
+    local dirs=()
+    for name in ssh secrets totp aws; do
+        [ -d "$base/$name" ] && dirs+=("$name")
+    done
+    if [ ${#dirs[@]} -gt 0 ]; then
+        tar -c -C "$base" --transform 's|^ssh|.ssh|;s|^secrets|.secrets|;s|^totp|.totp|;s|^aws|.aws|' "${dirs[@]}" \
+            | volume_tar "frshty-$key-home" "$HOME"
+    fi
+    local homes=() wanted=(.claude .codex .gemini .claude.json .gitconfig .config/opencode
+                           .local/share/opencode/auth.json)
+    for name in llm.claude.config_dir llm.claude.env.CLAUDE_CONFIG_DIR llm.codex.config_dir \
+                llm.codex.env.CODEX_HOME llm.codex.home; do
+        name=$(expand "$(toml "$cfg" "$name")")
+        [ -n "$name" ] && wanted+=("${name#"$HOME"/}")
+    done
+    for name in "${wanted[@]}"; do
+        [ -e "$HOME/$name" ] && homes+=("$name")
+    done
+    if [ ${#homes[@]} -gt 0 ]; then
+        tar -c -C "$HOME" "${CLI_EXCLUDES[@]}" "${homes[@]}" | volume_tar "frshty-$key-home" "$HOME"
+    fi
+    write_env "$key" "$cfg" "$base/env"
+    echo "seed: $key copied"
+}
+
+write_env() {
+    local key=$1 cfg=$2 own=${3:-} name envfile
+    remote sh -c 'install -d -m700 "$1" && : > "$1/$2.env" && chmod 600 "$1/$2.env"' sh "$SECRETS_DIR" "$key"
+    envfile=$(expand "$(toml "$cfg" container.env_file)")
+    for name in "$own" "$envfile"; do
+        if [ -n "$name" ] && [ -f "$name" ]; then
+            append_env "$key" < "$name"
+        fi
+    done
+    if [ "$(toml "$cfg" job.platform)" = github ]; then
+        printf 'GH_TOKEN=%s\n' "$(gh auth token --user "$(toml "$cfg" github.account)")" | append_env "$key"
+    fi
+}
+
+workspace() {
+    local key=$1 cfg root projects dir url
+    cfg=$(mktemp)
+    trap 'rm -f "$cfg"' RETURN
+    remote docker run --rm --entrypoint cat -v "frshty-$key-config:/app/config" "$IMAGE" \
+        "/app/config/$key.toml" > "$cfg"
+    root=$(expand "$(toml "$cfg" workspace.root)")
+    projects=$(toml "$cfg" workspace.projects_dir)
+    case "$root" in
+        "$HOME"/*) ;;
+        *) echo "workspace: $root lies outside $HOME, the home volume" >&2; exit 1 ;;
+    esac
+    local dirs=() sources=("$root")
+    if [ -n "$projects" ]; then
+        sources+=("$root/$projects")
+        for dir in "$root/$projects"/*/; do
+            dirs+=("${dir%/}")
+        done
+    fi
+    while IFS= read -r name; do
+        [ -n "$name" ] && dirs+=("$root/$name")
+    done < <(toml_list "$cfg" workspace.repos)
+    for dir in "${sources[@]}"; do
+        [ -d "$dir" ] || continue
+        find "$dir" -maxdepth 1 -type f -size -1M -printf '%f\n' | tar -c -C "$dir" -T - \
+            | in_volume "frshty-$key-home" "$HOME" 1000:1000 'mkdir -p "$1" && tar -x -C "$1"' "$dir"
+    done
+    for dir in "${dirs[@]}"; do
+        url=$(git -C "$dir" remote get-url origin 2>/dev/null) || continue
+        in_volume "frshty-$key-home" "$HOME" 1000:1000 \
+            'test -d "$1/.git" || git clone -q "$2" "$1"' "$dir" "$url" < /dev/null
+        echo "workspace: $key has $url at $dir"
+    done
+}
+
+run() {
+    local key=$1 cfg port workers llm claude_dir
+    cfg=$(mktemp)
+    trap 'rm -f "$cfg"' RETURN
+    remote docker run --rm --entrypoint cat -v "frshty-$key-config:/app/config" "$IMAGE" \
+        "/app/config/$key.toml" > "$cfg"
+    port=$(toml "$cfg" container.port)
+    [ -n "$port" ] || port=$(toml "$cfg" job.port)
+    workers=$(toml "$cfg" container.workers)
+    llm=$(toml "$cfg" container.llm)
+    for name in "$port" "${workers:-3}" "${llm:-9}"; do
+        case "$name" in ""|*[!0-9]*) echo "run: $cfg has a port, workers or llm that is not a number" >&2; exit 1 ;; esac
+    done
+    claude_dir=$(expand "$(toml "$cfg" llm.claude.config_dir)")
+    local state="$HOME/.frshty-containers/$key/state" extra=()
+    [ -n "$claude_dir" ] && extra=(-e "FRSHTY_CLAUDE_CONFIG_DIR=$claude_dir")
+    local standby=1
+    [ "${ACTIVE:-0}" = 1 ] && standby=0
+    remote sh -c 'install -d -m700 "$1" && touch "$1/$2.env" && chmod 600 "$1/$2.env"' sh "$SECRETS_DIR" "$key"
+    remote docker volume create "frshty-$key-home" >/dev/null
+    in_volume "frshty-$key-home" "$HOME" 0 'install -d -o 1000 -g 1000 "$1" "$2" "$3"' \
+        "$HOME/.frshty-containers" "$HOME/.frshty-containers/$key" "$state" < /dev/null
+    remote sh -c 'docker rm -f "$1" >/dev/null 2>&1 || true' sh "frshty-$key"
+    remote docker run -d --restart unless-stopped --name "frshty-$key" --network host --init \
+        --label "frshty.instance=$key" --env-file "$SECRETS_DIR/$key.env" \
+        -v "frshty-$key-home:$HOME" -v "frshty-$key-config:/app/config" \
+        -e "HOME=$HOME" -e "FRSHTY_ROOT=$state" -e "FRSHTY_DB=$state/frshty.db" \
+        -e "FRSHTY_BOARD_FILE=$state/board.json" -e "FRSHTY_BOARD_INSTANCE=$key" -e "FRSHTY_PEER_SELF=$key" \
+        -e "FRSHTY_TIMEZONE=${FRSHTY_TIMEZONE:-America/Los_Angeles}" \
+        -e "FRSHTY_WORKER_COUNT=${workers:-3}" -e "FRSHTY_MAX_CONCURRENT_LLM=${llm:-9}" \
+        -e FRSHTY_CODE_DIR=/app -e "GVOICE_PROFILE_DIR=$state/gvoice" "${extra[@]}" \
+        -e "FRSHTY_STANDBY=$standby" -e "FRSHTY_HOST_LABEL=${HOST_LABEL:-server}" \
+        --memory 32g --memory-swap 32g --tmpfs /tmp:rw,exec,nosuid,nodev,size=8g,mode=1777 \
+        "$IMAGE" "/app/config/$key.toml" --port "$port" --host 127.0.0.1 < /dev/null
+}
+
+front() {
+    : "${PEERS:?set PEERS to the peers.toml for the server}"
+    : "${BASIC_USER:?set BASIC_USER}" "${BASIC_PASS:?set BASIC_PASS}"
+    case "$BASIC_USER" in *[!A-Za-z0-9._-]*) echo "front: BASIC_USER takes letters, digits, . _ -" >&2; exit 1 ;; esac
+    local volume hash
+    for volume in $(remote docker volume ls -q --filter 'name=^frshty-.*-config$') frshty-gateway-config; do
+        tar -c -C "$(dirname "$PEERS")" --transform "s|^$(basename "$PEERS")\$|peers.toml|" "$(basename "$PEERS")" \
+            | volume_tar "$volume" /app/config
+    done
+    remote sh -c 'docker rm -f frshty-gateway >/dev/null 2>&1 || true'
+    remote docker run -d --restart unless-stopped --name frshty-gateway --network host --init \
+        --entrypoint python -v frshty-gateway-config:/app/config "$IMAGE" /app/gateway.py --port "$GATEWAY_PORT"
+    hash=$(printf '%s' "$BASIC_PASS" | remote docker run --rm -i caddy:2 caddy hash-password)
+    case "$hash" in '$2'[aby]'$'*) ;; *) echo "front: caddy hash-password failed" >&2; exit 1 ;; esac
+    local caddyfile=":80 {
+	basic_auth {
+		$BASIC_USER $hash
+	}
+	reverse_proxy 127.0.0.1:$GATEWAY_PORT
+}"
+    remote sh -c 'docker rm -f frshty-caddy >/dev/null 2>&1 || true'
+    remote docker run -d --restart unless-stopped --name frshty-caddy --network host \
+        -e "CADDYFILE=$caddyfile" --entrypoint sh caddy:2 -c \
+        'printf "%s\n" "$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile'
+    remote setsid -w sh -c 'ufw --force reset >/dev/null && ufw default deny incoming >/dev/null && ufw default allow outgoing >/dev/null &&
+        ufw allow 22/tcp >/dev/null && ufw allow 80/tcp >/dev/null && ufw --force enable >/dev/null && ufw status verbose' < /dev/null
+}
+
+tunnel() {
+    local name=$1 port=$2 target=$3 unit
+    [[ $port =~ ^[0-9]+$ && $target =~ ^[A-Za-z0-9.-]+:[0-9]+$ && $SERVER =~ ^[A-Za-z0-9._@-]+$ ]] \
+        || { echo "tunnel: port, target host:port or SERVER has a character it does not take" >&2; exit 1; }
+    unit="frshty-tunnel-$name.service"
+    mkdir -p "$HOME/.config/systemd/user"
+    cat > "$HOME/.config/systemd/user/$unit" <<EOF
+[Unit]
+Description=Forward 127.0.0.1:$port on $SERVER to $target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 127.0.0.1:$port:$target $SERVER
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+EOF
+    loginctl enable-linger "$USER"
+    systemctl --user daemon-reload
+    systemctl --user enable --now "$unit"
+    systemctl --user restart "$unit"
+}
+
+case "${2:-}" in
+    *[!a-z0-9_-]*) echo "the instance key takes a-z, 0-9, _ and -" >&2; exit 2 ;;
+esac
+case "${1:-}" in
+    build) build ;;
+    seed) seed "${2:?key}" ;;
+    config) config_volume "${2:?key}" "${3:?config file}" && write_env "$2" "$3" ;;
+    workspace) workspace "${2:?key}" ;;
+    run) run "${2:?key}" ;;
+    front) front ;;
+    tunnel) tunnel "${2:?name}" "${3:?port}" "${4:?target host:port}" ;;
+    *) echo "usage: SERVER=root@host $0 build|seed <key>|config <key> <file>|workspace <key>|run <key>|front|tunnel <name> <port> <host:port>" >&2; exit 2 ;;
+esac
