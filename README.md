@@ -117,6 +117,7 @@ scripts/instance.py check config/frshty.toml  # prove key and git access, then e
 scripts/instance.py up config/frshty.toml     # run it; restarts with docker
 scripts/instance.py logs config/frshty.toml
 scripts/instance.py down config/frshty.toml
+scripts/instance.py standby config/frshty.toml  # run it with FRSHTY_STANDBY=1 until the next up
 scripts/instance.py ensure                    # recreate every container that no longer exists
 scripts/instance.py reload                    # restart frshty.py in every instance on new code
 ```
