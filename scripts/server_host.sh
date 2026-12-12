@@ -23,7 +23,7 @@
 #        the config, the state directory without worktrees, package caches
 #        and Xvfb auth directories, a consistent copy of the database, the
 #        instance's ssh, secrets, totp and aws directories, the model CLI logins, and the
-#        agy and opencode binaries. When the server runs frshty-<key>-browser,
+#        agy and opencode binaries. When the server runs <key>-browser,
 #        the copied config names that Chrome's CDP port as its gvoice_cdp_url.
 #        It stops the server container first. An instance without
 #        [llm.claude] config_dir gets the CLAUDE_CODE_OAUTH_TOKEN of
@@ -222,7 +222,7 @@ d = sqlite3.connect(sys.argv[2])
 s.backup(d)
 d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
     local cdp
-    cdp=$(remote docker ps -a --filter "name=^frshty-$key-browser\$" --format '{{.Label "frshty.cdp"}}' < /dev/null)
+    cdp=$(remote docker ps -a --filter "label=frshty.instance=$key" --filter label=frshty.cdp --format '{{.Label "frshty.cdp"}}' < /dev/null)
     if [ -n "$cdp" ]; then
         sed -E "s|^([[:space:]]*gvoice_cdp_url[[:space:]]*=[[:space:]]*).*|\1\"http://127.0.0.1:$cdp\"|" "$cfg" > "$tmp/$key.toml"
         config_volume "$key" "$tmp/$key.toml"
