@@ -23,8 +23,7 @@
 #        the config, the state directory without worktrees, package caches
 #        and Xvfb auth directories, a consistent copy of the database, the
 #        instance's ssh, secrets, totp and aws directories, the model CLI logins, and the
-#        agy and opencode binaries. When the server runs a browser of the instance,
-#        the copied config names that Chrome's CDP port as its gvoice_cdp_url.
+#        agy and opencode binaries.
 #        It stops the server container first. An instance without
 #        [llm.claude] config_dir gets the CLAUDE_CODE_OAUTH_TOKEN of
 #        /root/.claude-token.sh on the server, so its claude login does not
@@ -53,7 +52,9 @@
 #        instance gets send.py, resolve_user.py and a tokens.json that holds
 #        only the tokens of those workspaces. The instance gets the Docker
 #        socket of the server, and PATH finds agy and opencode in the home
-#        volume.
+#        volume. When the server runs a browser of the instance, run sets
+#        gvoice_cdp_url in the config to that Chrome's CDP port, because
+#        the config value wins over the GVOICE_CDP_URL env.
 # cutover runs seed and workspace while the instance still runs on this
 #        machine, so a failed step leaves it running here. Then it stops the
 #        instance on this machine with instance.py down, runs seed again for
@@ -221,14 +222,7 @@ s = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 d = sqlite3.connect(sys.argv[2])
 s.backup(d)
 d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
-    local cdp
-    cdp=$(remote docker ps -a --filter "label=frshty.instance=$key" --filter label=frshty.cdp --format '{{.Label "frshty.cdp"}}' < /dev/null | head -n 1)
-    if [ -n "$cdp" ]; then
-        sed -E "s|^([[:space:]]*gvoice_cdp_url[[:space:]]*=[[:space:]]*).*|\1\"http://127.0.0.1:$cdp\"|" "$cfg" > "$tmp/$key.toml"
-        config_volume "$key" "$tmp/$key.toml"
-    else
-        config_volume "$key" "$cfg"
-    fi
+    config_volume "$key" "$cfg"
     remote docker volume create "frshty-$key-home" >/dev/null
     in_volume "frshty-$key-home" "$HOME" 0 'rm -f "$1-wal" "$1-shm"' \
         "$HOME/.frshty-containers/$key/state/frshty.db"
@@ -260,7 +254,7 @@ d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
     while IFS= read -r name; do
         case "$name" in "~"*|/*) name=$(expand "$name") ;; *) name="$HOME/$name" ;; esac
         [ -f "$name" ] || continue
-        live_tar -c -C "$(dirname "$name")" "$(basename "$name")" | volume_tar "frshty-$key-home" "$HOME"
+        live_tar -h -c -C "$(dirname "$name")" "$(basename "$name")" | volume_tar "frshty-$key-home" "$HOME"
     done < <(toml_list "$cfg" container.seed)
     write_env "$key" "$cfg" "$base/env"
     echo "seed: $key copied"
@@ -405,7 +399,11 @@ run() {
     local standby=1 gvoice=() cdp
     [ "${ACTIVE:-0}" = 1 ] && standby=0
     cdp=$(remote docker ps -a --filter "label=frshty.instance=$key" --filter label=frshty.cdp --format '{{.Label "frshty.cdp"}}' < /dev/null | head -n 1)
-    [ -n "$cdp" ] && gvoice=(-e "GVOICE_CDP_URL=http://127.0.0.1:$cdp")
+    if [ -n "$cdp" ]; then
+        gvoice=(-e "GVOICE_CDP_URL=http://127.0.0.1:$cdp")
+        remote docker run --rm --user 1000:1000 --entrypoint sed -v "frshty-$key-config:/app/config" "$IMAGE" -i -E \
+            "s|^([[:space:]]*gvoice_cdp_url[[:space:]]*=[[:space:]]*).*|\\1\"http://127.0.0.1:$cdp\"|" "/app/config/$key.toml" < /dev/null
+    fi
     remote sh -c 'install -d -m700 "$1" && touch "$1/$2.env" && chmod 600 "$1/$2.env"' sh "$SECRETS_DIR" "$key"
     remote docker volume create "frshty-$key-home" >/dev/null
     in_volume "frshty-$key-home" "$HOME" 0 'install -d -o 1000 -g 1000 "$1" "$2" "$3"' \
@@ -660,6 +658,8 @@ DISPLAY=":$display" XAUTHORITY="$auth" exec /usr/lib/slack/slack --no-sandbox --
 cutover() {
     local key=$1 local_cfg="$ROOT/$1/config/$1.toml"
     [ -f "$local_cfg" ] || { echo "cutover: $local_cfg does not exist" >&2; exit 1; }
+    [ -z "$(toml_list "$local_cfg" container.devices)" ] \
+        || { echo "cutover: $local_cfg names [container] devices, and the server passes no device" >&2; exit 1; }
     (seed "$key")
     (workspace "$key")
     python3 "$REPO/scripts/instance.py" down "$local_cfg"
