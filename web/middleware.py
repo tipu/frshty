@@ -9,18 +9,21 @@ from web.state import _disabled_hosts, multi_apply_host, multi_reset
 
 
 READ_METHODS = {"GET", "HEAD", "OPTIONS"}
+STANDBY_WEBSOCKETS = ("/ws/vnc/",)
 
 
 class StandbyGuard:
     """In standby, refuse every request that can change state or start work:
     each method but GET, HEAD and OPTIONS, and every websocket, such as a
-    terminal that would resume an agent."""
+    terminal that would resume an agent, except the VNC viewer of an X
+    display, which starts no work and lets the operator sign in to a browser."""
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if standby() and scope["type"] == "websocket":
+        if (standby() and scope["type"] == "websocket"
+                and not scope["path"].startswith(STANDBY_WEBSOCKETS)):
             await send({"type": "websocket.close", "code": 1013})
             return
         if standby() and scope["type"] == "http" and scope["method"] not in READ_METHODS:
