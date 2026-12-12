@@ -23,7 +23,7 @@
 #        the config, the state directory without worktrees, package caches
 #        and Xvfb auth directories, a consistent copy of the database, the
 #        instance's ssh, secrets, totp and aws directories, the model CLI logins, and the
-#        agy and opencode binaries. When the server runs frshty-<key>-browser,
+#        agy and opencode binaries. When the server runs <key>-browser,
 #        the copied config names that Chrome's CDP port as its gvoice_cdp_url.
 #        It stops the server container first. An instance without
 #        [llm.claude] config_dir gets the CLAUDE_CODE_OAUTH_TOKEN of
@@ -66,7 +66,7 @@
 # tunnel installs a user systemd unit on this machine that forwards
 #        127.0.0.1:<port> on the server to <target> on this network over ssh.
 # browser runs one real Chrome on one hidden Xvfb display in container
-#        frshty-<key>-browser, from the instance image and its home volume, as
+#        <key>-browser, from the instance image and its home volume, as
 #        user 1000 with host networking. It first removes every browser
 #        container of the instance, so one Chrome holds the display and port. <profile> is the Chrome profile path under the
 #        home directory, and it stays in the home volume, so a new container
@@ -78,7 +78,7 @@
 #        <state>/browser-xvfb/xauth, so the board's /vnc page lists the
 #        display. `run` gives the instance the GVOICE_CDP_URL of this Chrome.
 # slack  runs the Slack desktop app on one hidden Xvfb display in container
-#        frshty-<key>-slack, from image frshty-slack:latest, which adds the
+#        <key>-slack, from image frshty-slack:latest, which adds the
 #        slack-desktop package of SLACK_VERSION (default 4.49.89) to the
 #        instance image. The profile lies at ~/.config/Slack in the home
 #        volume. SOURCE=dir replaces it with a copy of a signed-in Slack
@@ -89,13 +89,13 @@
 #        from KWallet entry "Chromium Safe Storage". The xauth file lies at
 #        <state>/slack-xvfb/xauth, so the board's /vnc page lists the display.
 #        Slack sends its traffic through mitmdump in container
-#        frshty-slack-capture on 127.0.0.1:8899 of the server. mitmdump runs
+#        slack-capture on 127.0.0.1:8899 of the server. mitmdump runs
 #        slack_capture.py of the slack_int checkout (SLACK_INT_SOURCE, default
 #        ~/Documents/dev/slack_int, at its committed HEAD) from /srv/slack_int
 #        on the server disk, so it writes tokens.json and
 #        messages/<workspace>/ there. Slack trusts the mitmdump CA through
 #        the NSS database in its home directory.
-# view   forwards the VNC port of frshty-<key>-browser over ssh and opens
+# view   forwards the VNC port of <key>-browser over ssh and opens
 #        vncviewer on this machine, so the operator can sign in by hand.
 #
 # BASIC_USER and BASIC_PASS set the basic auth login of `front`. HOST_LABEL
@@ -222,7 +222,7 @@ d = sqlite3.connect(sys.argv[2])
 s.backup(d)
 d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
     local cdp
-    cdp=$(remote docker ps -a --filter "name=^frshty-$key-browser\$" --format '{{.Label "frshty.cdp"}}' < /dev/null)
+    cdp=$(remote docker ps -a --filter "label=frshty.instance=$key" --filter label=frshty.cdp --format '{{.Label "frshty.cdp"}}' < /dev/null)
     if [ -n "$cdp" ]; then
         sed -E "s|^([[:space:]]*gvoice_cdp_url[[:space:]]*=[[:space:]]*).*|\1\"http://127.0.0.1:$cdp\"|" "$cfg" > "$tmp/$key.toml"
         config_volume "$key" "$tmp/$key.toml"
@@ -373,7 +373,7 @@ run() {
     [ -n "$claude_dir" ] && extra=(-e "FRSHTY_CLAUDE_CONFIG_DIR=$claude_dir")
     local standby=1 gvoice=() cdp
     [ "${ACTIVE:-0}" = 1 ] && standby=0
-    cdp=$(remote docker ps -a --filter "name=^frshty-$key-browser\$" --format '{{.Label "frshty.cdp"}}' < /dev/null)
+    cdp=$(remote docker ps -a --filter "label=frshty.instance=$key" --filter label=frshty.cdp --format '{{.Label "frshty.cdp"}}' < /dev/null)
     [ -n "$cdp" ] && gvoice=(-e "GVOICE_CDP_URL=http://127.0.0.1:$cdp")
     remote sh -c 'install -d -m700 "$1" && touch "$1/$2.env" && chmod 600 "$1/$2.env"' sh "$SECRETS_DIR" "$key"
     remote docker volume create "frshty-$key-home" >/dev/null
@@ -459,8 +459,8 @@ front() {
         tar -c -C "$(dirname "$PEERS")" --transform "s|^$(basename "$PEERS")\$|peers.toml|" "$(basename "$PEERS")" \
             | volume_tar "$volume" /app/config
     done
-    remote sh -c 'docker rm -f frshty-gateway >/dev/null 2>&1 || true'
-    remote docker run -d --restart unless-stopped --name frshty-gateway --network host --init \
+    remote sh -c 'docker rm -f gateway frshty-gateway >/dev/null 2>&1 || true'
+    remote docker run -d --restart unless-stopped --name gateway --network host --init \
         --entrypoint python -v frshty-gateway-config:/app/config "$IMAGE" /app/gateway.py --port "$GATEWAY_PORT"
     hash=$(printf '%s' "$BASIC_PASS" | remote docker run --rm -i caddy:2 caddy hash-password)
     case "$hash" in '$2'[aby]'$'*) ;; *) echo "front: caddy hash-password failed" >&2; exit 1 ;; esac
@@ -470,8 +470,8 @@ front() {
 	}
 	reverse_proxy 127.0.0.1:$GATEWAY_PORT
 }"
-    remote sh -c 'docker rm -f frshty-caddy >/dev/null 2>&1 || true'
-    remote docker run -d --restart unless-stopped --name frshty-caddy --network host \
+    remote sh -c 'docker rm -f caddy frshty-caddy >/dev/null 2>&1 || true'
+    remote docker run -d --restart unless-stopped --name caddy --network host \
         -e "CADDYFILE=$caddyfile" --entrypoint sh caddy:2 -c \
         'printf "%s\n" "$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile'
     remote setsid -w sh -c 'ufw --force reset >/dev/null && ufw default deny incoming >/dev/null && ufw default allow outgoing >/dev/null &&
@@ -512,7 +512,7 @@ browser() {
     for url in "$@"; do
         case "$url" in https://*) ;; *) echo "browser: every url must start with https://" >&2; exit 1 ;; esac
     done
-    local container="frshty-$key-browser" state="$HOME/.frshty-containers/$key/state" src
+    local container="$key-browser" state="$HOME/.frshty-containers/$key/state" src
     local excludes=(--exclude='Singleton*' --exclude='Cache' --exclude='Code Cache' --exclude='GPUCache'
                     --exclude='DawnCache' --exclude='GrShaderCache' --exclude='ShaderCache' --exclude='Crashpad')
     remote docker volume create "frshty-$key-home" >/dev/null < /dev/null
@@ -546,14 +546,14 @@ capture() {
     remote install -d -o 1000 -g 1000 -m 700 "$SLACK_INT_HOST" "$SLACK_INT_HOST/messages" "$SLACK_INT_HOST/mitmproxy" < /dev/null
     git -C "$src" archive --format=tar HEAD \
         | remote setpriv --reuid 1000 --regid 1000 --clear-groups tar -x -m -C "$SLACK_INT_HOST"
-    remote sh -c 'docker rm -f frshty-slack-capture >/dev/null 2>&1 || true' < /dev/null
-    remote docker run -d --restart unless-stopped --name frshty-slack-capture --network host --init --user 1000:1000 \
+    remote sh -c 'docker rm -f slack-capture frshty-slack-capture >/dev/null 2>&1 || true' < /dev/null
+    remote docker run -d --restart unless-stopped --name slack-capture --network host --init --user 1000:1000 \
         -e HOME=/tmp -v "$SLACK_INT_HOST:$SLACK_INT_HOST" -w "$SLACK_INT_HOST" --entrypoint mitmdump "$MITM_IMAGE" \
         --listen-host 127.0.0.1 -p "$CAPTURE_PORT" --set "confdir=$SLACK_INT_HOST/mitmproxy" \
         -s "$SLACK_INT_HOST/slack_capture.py" < /dev/null
     remote sh -c 'i=0
 until [ -s "$1" ] && ss -Hltnp "sport = :$2" | grep -q "\"mitmdump\""; do
-    [ "$(docker inspect -f "{{.State.Running}}" frshty-slack-capture)" = true ] || exit 1
+    [ "$(docker inspect -f "{{.State.Running}}" slack-capture)" = true ] || exit 1
     i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 0.5
 done' sh "$ca" "$CAPTURE_PORT" < /dev/null \
         || { echo "capture: mitmdump does not listen on 127.0.0.1:$CAPTURE_PORT or wrote no CA at $ca" >&2; exit 1; }
@@ -563,14 +563,14 @@ slack() {
     local key=$1 display=$2 version=${SLACK_VERSION:-4.49.89}
     [[ $display =~ ^[0-9]+$ && $version =~ ^[0-9.]+$ ]] \
         || { echo "slack: display or SLACK_VERSION has a character it does not take" >&2; exit 1; }
-    local container="frshty-$key-slack" state="$HOME/.frshty-containers/$key/state" profile="$HOME/.config/Slack" tmp
+    local container="$key-slack" state="$HOME/.frshty-containers/$key/state" profile="$HOME/.config/Slack" tmp
     local excludes=(--exclude='./Singleton*' --exclude='./Cookies' --exclude='./Cookies-*' --exclude='./Cache'
                     --exclude='./Code Cache' --exclude='./GPUCache' --exclude='./Dawn*' --exclude='./Crashpad'
                     --exclude='./logs' --exclude='./sentry' --exclude='./Service Worker/CacheStorage')
     printf 'FROM %s\nUSER root\nRUN curl -fsSL -o /tmp/slack.deb https://downloads.slack-edge.com/desktop-releases/linux/x64/%s/slack-desktop-%s-amd64.deb && apt-get update && apt-get install -y --no-install-recommends /tmp/slack.deb libnss3-tools && rm -rf /tmp/slack.deb /var/lib/apt/lists/*\n' \
         "$IMAGE" "$version" "$version" | remote docker build -q -t "$SLACK_IMAGE" -
     remote docker volume create "frshty-$key-home" >/dev/null < /dev/null
-    remote sh -c 'docker rm -f "$1" >/dev/null 2>&1 || true' sh "$container" < /dev/null
+    remote sh -c 'docker rm -f "$1" "$2" >/dev/null 2>&1 || true' sh "$container" "frshty-$key-slack" < /dev/null
     capture
     if [ -n "${SOURCE:-}" ]; then
         tmp=$(mktemp -d)
@@ -634,8 +634,8 @@ cutover() {
 
 view() {
     local key=$1 display vnc tunnel
-    display=$(remote docker inspect --format '{{index .Config.Labels "frshty.display"}}' "frshty-$key-browser" < /dev/null)
-    [[ $display =~ ^[0-9]+$ ]] || { echo "view: frshty-$key-browser has no display label; rerun browser" >&2; exit 1; }
+    display=$(remote docker ps -a --filter "label=frshty.instance=$key" --filter label=frshty.cdp --format '{{.Label "frshty.display"}}' < /dev/null)
+    [[ $display =~ ^[0-9]+$ ]] || { echo "view: $key-browser has no display label; rerun browser" >&2; exit 1; }
     vnc=$((5900 + display))
     ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -L "127.0.0.1:$vnc:127.0.0.1:$vnc" "$SERVER" < /dev/null &
     tunnel=$!
