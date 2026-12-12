@@ -23,7 +23,7 @@
 #        the config, the state directory without worktrees, package caches
 #        and Xvfb auth directories, a consistent copy of the database, the
 #        instance's ssh, secrets, totp and aws directories, the model CLI logins, and the
-#        agy and opencode binaries. When the server runs frshty-<key>-browser,
+#        agy and opencode binaries. When the server runs a browser of the instance,
 #        the copied config names that Chrome's CDP port as its gvoice_cdp_url.
 #        It stops the server container first. An instance without
 #        [llm.claude] config_dir gets the CLAUDE_CODE_OAUTH_TOKEN of
@@ -222,7 +222,7 @@ d = sqlite3.connect(sys.argv[2])
 s.backup(d)
 d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
     local cdp
-    cdp=$(remote docker ps -a --filter "name=^frshty-$key-browser\$" --format '{{.Label "frshty.cdp"}}' < /dev/null)
+    cdp=$(remote docker ps -a --filter "label=frshty.instance=$key" --filter label=frshty.cdp --format '{{.Label "frshty.cdp"}}' < /dev/null | head -n 1)
     if [ -n "$cdp" ]; then
         sed -E "s|^([[:space:]]*gvoice_cdp_url[[:space:]]*=[[:space:]]*).*|\1\"http://127.0.0.1:$cdp\"|" "$cfg" > "$tmp/$key.toml"
         config_volume "$key" "$tmp/$key.toml"
@@ -283,7 +283,10 @@ repo_top() {
     local prefix top=${1%/}
     prefix=$(git -C "$1" rev-parse --show-prefix 2>/dev/null) || return 1
     prefix=${prefix%/}
-    [ -z "$prefix" ] || top=${top%/"$prefix"}
+    if [ -n "$prefix" ]; then
+        [[ $top == */"$prefix" ]] || { echo "workspace: $1 is a link into $prefix of a repository; skipped" >&2; return 1; }
+        top=${top%/"$prefix"}
+    fi
     printf '%s\n' "$top"
 }
 
@@ -312,6 +315,8 @@ workspace() {
     local slack_int
     slack_int=$(expand "$(toml "$cfg" container.slack_int)")
     [ -n "$slack_int" ] || slack_int="$HOME/Documents/dev/slack_int"
+    local real slack_real
+    slack_real=$(realpath -m "$slack_int")
     while IFS= read -r name; do
         name=$(expand "$name")
         dir=$(repo_top "$name") || { echo "workspace: $name is no git repository; skipped" >&2; continue; }
@@ -327,15 +332,16 @@ for path in ((c.get("work") or {}).get("projects") or {}).values():
         name=$(expand "$name")
         [ -d "$name" ] || continue
         case "$name" in "$HOME"/*) ;; *) echo "workspace: mount $name lies outside $HOME; skipped" >&2; continue ;; esac
+        real=$(realpath "$name")
         if dir=$(repo_top "$name"); then
             case "$dir" in
                 "$HOME"/*) dirs+=("$dir") ;;
                 *) echo "workspace: mount $dir lies outside $HOME; skipped" >&2 ;;
             esac
-        elif [[ "$slack_int/" == "${name%/}/"* || "${name%/}/" == "$slack_int/"* ]]; then
+        elif [[ "$slack_real/" == "$real/"* || "$real/" == "$slack_real/"* ]]; then
             echo "workspace: mount $name holds the slack_int checkout; skipped" >&2
-        elif [ "$(du -sk "$name" | cut -f1)" -lt 65536 ]; then
-            live_tar -c -C "$name" . | in_volume "frshty-$key-home" "$HOME" 1000:1000 'mkdir -p "$1" && tar -x -C "$1"' "$name"
+        elif [ "$(du -sk "$real" | cut -f1)" -lt 65536 ]; then
+            live_tar -c -C "$real" . | in_volume "frshty-$key-home" "$HOME" 1000:1000 'mkdir -p "$1" && tar -x -C "$1"' "$name"
             echo "workspace: $key has a copy of $name"
         else
             echo "workspace: mount $name holds 64 MB or more; skipped" >&2
@@ -350,7 +356,10 @@ for path in ((c.get("work") or {}).get("projects") or {}).values():
         url=$(git -C "$dir" remote get-url origin 2>/dev/null) || continue
         in_volume "frshty-$key-home" "$HOME" 1000:1000 \
             'if [ -d "$1/.git" ]; then echo "workspace: $3 has $2 at $1"
-elif [ -d "$1" ] && [ -n "$(ls -A "$1")" ]; then echo "workspace: $1 holds files and no git repository; not cloned" >&2
+elif [ -d "$1" ] && [ -n "$(ls -A "$1")" ]; then
+    git -C "$1" init -q && git -C "$1" remote add origin "$2" && git -C "$1" fetch -q origin &&
+    git -C "$1" remote set-head origin -a >/dev/null && git -C "$1" reset -q origin/HEAD &&
+    echo "workspace: $3 has $2 at $1, over the files it held"
 else git clone -q "$2" "$1" && echo "workspace: $3 has $2 at $1"; fi' "$dir" "$url" "$key" < /dev/null
     done
 }
@@ -373,7 +382,7 @@ run() {
     [ -n "$claude_dir" ] && extra=(-e "FRSHTY_CLAUDE_CONFIG_DIR=$claude_dir")
     local standby=1 gvoice=() cdp
     [ "${ACTIVE:-0}" = 1 ] && standby=0
-    cdp=$(remote docker ps -a --filter "name=^frshty-$key-browser\$" --format '{{.Label "frshty.cdp"}}' < /dev/null)
+    cdp=$(remote docker ps -a --filter "label=frshty.instance=$key" --filter label=frshty.cdp --format '{{.Label "frshty.cdp"}}' < /dev/null | head -n 1)
     [ -n "$cdp" ] && gvoice=(-e "GVOICE_CDP_URL=http://127.0.0.1:$cdp")
     remote sh -c 'install -d -m700 "$1" && touch "$1/$2.env" && chmod 600 "$1/$2.env"' sh "$SECRETS_DIR" "$key"
     remote docker volume create "frshty-$key-home" >/dev/null
@@ -399,6 +408,10 @@ for entry in [s] + list(s.get("workspaces") or []):
     local slack_int tokens="$SLACK_INT_HOST/instances/$key/tokens.json" rc=0
     slack_int=$(expand "$(toml "$cfg" container.slack_int)")
     [ -n "$slack_int" ] || slack_int="$HOME/Documents/dev/slack_int"
+    case "$slack_int" in
+        "$HOME"/*) ;;
+        *) echo "run: slack_int $slack_int lies outside $HOME, the home volume" >&2; exit 1 ;;
+    esac
     remote python3 -c 'import json, os, sys, tomllib
 c = tomllib.loads(sys.stdin.read())
 s = c.get("slack") or {}
@@ -425,6 +438,7 @@ with os.fdopen(fd, "w") as f:
 for p in (os.path.dirname(os.path.dirname(sys.argv[2])), os.path.dirname(sys.argv[2]), sys.argv[2]):
     os.chown(p, 1000, 1000)' "$SLACK_INT_HOST" "$tokens" < "$cfg" || rc=$?
     if [ "$rc" = 0 ]; then
+        in_volume "frshty-$key-home" "$HOME" 0 'mkdir -p "$1" && chown 1000:1000 "$1"' "$slack_int" < /dev/null
         slack_mounts+=(-v "$tokens:$slack_int/tokens.json:ro")
         for name in send.py resolve_user.py; do
             slack_mounts+=(-v "$SLACK_INT_HOST/$name:$slack_int/$name:ro")
