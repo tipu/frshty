@@ -257,6 +257,11 @@ d.close()' "$base/state/frshty.db" "$tmp/frshty.db"
     if [ ${#homes[@]} -gt 0 ]; then
         live_tar -c -C "$HOME" "${CLI_EXCLUDES[@]}" "${homes[@]}" | volume_tar "frshty-$key-home" "$HOME"
     fi
+    while IFS= read -r name; do
+        case "$name" in "~"*|/*) name=$(expand "$name") ;; *) name="$HOME/$name" ;; esac
+        [ -f "$name" ] || continue
+        live_tar -c -C "$(dirname "$name")" "$(basename "$name")" | volume_tar "frshty-$key-home" "$HOME"
+    done < <(toml_list "$cfg" container.seed)
     write_env "$key" "$cfg" "$base/env"
     echo "seed: $key copied"
 }
@@ -330,10 +335,20 @@ for path in ((c.get("work") or {}).get("projects") or {}).values():
     print(path)' "$cfg")
     while IFS= read -r name; do
         name=$(expand "$name")
-        [ -d "$name" ] || continue
+        [ -e "$name" ] || continue
         case "$name" in "$HOME"/*) ;; *) echo "workspace: mount $name lies outside $HOME; skipped" >&2; continue ;; esac
         real=$(realpath "$name")
-        if dir=$(repo_top "$name"); then
+        if [ -f "$real" ]; then
+            if [[ "$real" == "$slack_real/"* ]]; then
+                echo "workspace: mount $name lies in the slack_int checkout; skipped" >&2
+            elif [ "$(du -sk "$real" | cut -f1)" -lt 65536 ]; then
+                live_tar -c -C "$(dirname "$real")" --transform "s|^$(basename "$real")\$|$(basename "$name")|" "$(basename "$real")" \
+                    | in_volume "frshty-$key-home" "$HOME" 1000:1000 'mkdir -p "$1" && tar -x -C "$1"' "$(dirname "$name")"
+                echo "workspace: $key has a copy of $name"
+            else
+                echo "workspace: mount $name holds 64 MB or more; skipped" >&2
+            fi
+        elif dir=$(repo_top "$name"); then
             case "$dir" in
                 "$HOME"/*) dirs+=("$dir") ;;
                 *) echo "workspace: mount $dir lies outside $HOME; skipped" >&2 ;;
@@ -359,6 +374,7 @@ for path in ((c.get("work") or {}).get("projects") or {}).values():
 elif [ -d "$1" ] && [ -n "$(ls -A "$1")" ]; then
     git -C "$1" init -q && git -C "$1" remote add origin "$2" && git -C "$1" fetch -q origin &&
     git -C "$1" remote set-head origin -a >/dev/null && git -C "$1" reset -q origin/HEAD &&
+    { git -C "$1" ls-files -d -z | xargs -0 -r git -C "$1" checkout -- ; } &&
     echo "workspace: $3 has $2 at $1, over the files it held"
 else git clone -q "$2" "$1" && echo "workspace: $3 has $2 at $1"; fi' "$dir" "$url" "$key" < /dev/null
     done
@@ -377,6 +393,12 @@ run() {
     for name in "$port" "${workers:-3}" "${llm:-9}"; do
         case "$name" in ""|*[!0-9]*) echo "run: $cfg has a port, workers or llm that is not a number" >&2; exit 1 ;; esac
     done
+    local memory
+    memory=$(toml "$cfg" container.memory)
+    memory=${memory:-32g}
+    [[ $memory =~ ^[0-9]+[bkmgBKMG]?$ ]] || { echo "run: $cfg has a [container] memory that docker does not take: $memory" >&2; exit 1; }
+    [ -z "$(toml_list "$cfg" container.devices)" ] \
+        || { echo "run: $cfg names [container] devices, and the server passes no device" >&2; exit 1; }
     claude_dir=$(expand "$(toml "$cfg" llm.claude.config_dir)")
     local state="$HOME/.frshty-containers/$key/state" extra=()
     [ -n "$claude_dir" ] && extra=(-e "FRSHTY_CLAUDE_CONFIG_DIR=$claude_dir")
@@ -460,7 +482,7 @@ for p in (os.path.dirname(os.path.dirname(sys.argv[2])), os.path.dirname(sys.arg
         -e "FRSHTY_WORKER_COUNT=${workers:-3}" -e "FRSHTY_MAX_CONCURRENT_LLM=${llm:-9}" \
         -e FRSHTY_CODE_DIR=/app -e "GVOICE_PROFILE_DIR=$state/gvoice" "${extra[@]}" "${gvoice[@]}" \
         -e "FRSHTY_STANDBY=$standby" -e "FRSHTY_HOST_LABEL=${HOST_LABEL:-server}" \
-        --memory 32g --memory-swap 32g --tmpfs /tmp:rw,exec,nosuid,nodev,size=8g,mode=1777 \
+        --memory "$memory" --memory-swap "$memory" --tmpfs /tmp:rw,exec,nosuid,nodev,size=8g,mode=1777 \
         "$IMAGE" "/app/config/$key.toml" --port "$port" --host 127.0.0.1 < /dev/null
 }
 
