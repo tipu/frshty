@@ -5,6 +5,7 @@
     scripts/instance.py check config/frshty.toml
     scripts/instance.py up    config/frshty.toml
     scripts/instance.py down  config/frshty.toml
+    scripts/instance.py standby config/frshty.toml
     scripts/instance.py ensure
     scripts/instance.py logs  config/frshty.toml
     scripts/instance.py gvoice-login config/personal.toml
@@ -56,6 +57,9 @@ whose container does not exist, unless its instance holds that marker. A
 container that exists in any state, running or exited, stays as it is.
 `docker rm` deletes a container, so its restart policy cannot bring it back;
 the frshty-ensure systemd timer runs `ensure` every minute for that case.
+`standby` writes the marker file ~/.frshty-containers/<key>/standby, removes
+the down marker and recreates the container with FRSHTY_STANDBY=1. `ensure`
+recreates it in standby while that marker exists, and `up` removes it.
 Each recreation prints one line and writes one container_recreated event to
 the instance's feed.
 
@@ -127,6 +131,7 @@ SEED_FILES = [".claude.json", ".gitconfig"]
 DOCKER_SOCKET = Path("/var/run/docker.sock")
 PEERS = CONTAINERS_ROOT / "peers.toml"
 DOWN_MARKER = "down"
+STANDBY_MARKER = "standby"
 GVOICE_PROFILE = "gvoice"
 GVOICE_URL = "https://voice.google.com/u/0/messages"
 GVOICE_DIR = "/usr/lib/node_modules/google-voice-cli"
@@ -512,6 +517,8 @@ def run_args(config: dict, config_path: Path, check: bool) -> list[str]:
             "-e", f"GVOICE_CHROME_CHANNEL={gvoice_channel(config)}",
             "--memory", memory, "--memory-swap", memory,
             "--tmpfs", TMP_MOUNT]
+    if (root / STANDBY_MARKER).exists():
+        args += ["-e", "FRSHTY_STANDBY=1"]
     cdp_url = (config.get("direct_inbox") or {}).get("gvoice_cdp_url")
     if cdp_url:
         args += ["-e", f"GVOICE_CDP_URL={cdp_url}"]
@@ -733,7 +740,18 @@ def up(config: dict, config_path: Path, capture: bool = False) -> subprocess.Com
     root = CONTAINERS_ROOT / config["job"]["key"]
     with instance_lock(root):
         (root / DOWN_MARKER).unlink(missing_ok=True)
+        (root / STANDBY_MARKER).unlink(missing_ok=True)
         return start(config, config_path, capture)
+
+
+def standby(config: dict, config_path: Path) -> int:
+    """Run the instance with FRSHTY_STANDBY=1 until the next `up`. The
+    standby marker makes `ensure` recreate the container in standby too."""
+    root = CONTAINERS_ROOT / config["job"]["key"]
+    with instance_lock(root):
+        (root / DOWN_MARKER).unlink(missing_ok=True)
+        (root / STANDBY_MARKER).write_text(datetime.now(timezone.utc).isoformat() + "\n")
+        return start(config, config_path).returncode
 
 
 def start(config: dict, config_path: Path, capture: bool = False) -> subprocess.CompletedProcess:
@@ -753,7 +771,7 @@ def down(config: dict) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="instance.py")
-    parser.add_argument("action", choices=["build", "check", "up", "down", "logs", "reload",
+    parser.add_argument("action", choices=["build", "check", "up", "down", "standby", "logs", "reload",
                                            "ensure", "gateway-up", "gateway-down", "gvoice-login"])
     parser.add_argument("config", nargs="?")
     parser.add_argument("--port", type=int, default=7130, help="gateway listen port")
@@ -786,6 +804,8 @@ def main(argv: list[str] | None = None) -> int:
         return subprocess.run(gvoice_login_args(config)).returncode
     if args.action == "down":
         return down(config)
+    if args.action == "standby":
+        return standby(config, config_path)
     return subprocess.run(["docker", "logs", "--tail", "200", name]).returncode
 
 

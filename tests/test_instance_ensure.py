@@ -85,3 +85,35 @@ def test_down_writes_the_marker_and_up_removes_it(monkeypatch, tmp_path):
     assert ["docker", "rm", "-f", "frshty-alpha"] in calls
     assert instance.up(config, tmp_path / "alpha.toml").returncode == 0
     assert not marker.exists()
+
+
+def test_standby_writes_the_marker_and_up_removes_it(monkeypatch, tmp_path):
+    monkeypatch.setattr(instance, "CONTAINERS_ROOT", tmp_path)
+    started = []
+    monkeypatch.setattr(instance, "start", lambda config, path, capture=False: started.append(path) or
+                        subprocess.CompletedProcess([], 0, stdout="", stderr=""))
+    config = {"job": {"key": "alpha"}}
+    (tmp_path / "alpha").mkdir()
+    (tmp_path / "alpha" / instance.DOWN_MARKER).write_text("x\n")
+    marker = tmp_path / "alpha" / instance.STANDBY_MARKER
+    assert instance.standby(config, tmp_path / "alpha.toml") == 0
+    assert marker.exists()
+    assert not (tmp_path / "alpha" / instance.DOWN_MARKER).exists()
+    assert instance.up(config, tmp_path / "alpha.toml").returncode == 0
+    assert not marker.exists()
+    assert started == [tmp_path / "alpha.toml"] * 2
+
+
+def test_run_args_sets_standby_only_with_the_marker(monkeypatch, tmp_path):
+    monkeypatch.setattr(instance, "CONTAINERS_ROOT", tmp_path)
+    monkeypatch.setattr(instance, "install_config", lambda path, root, key: path)
+    monkeypatch.setattr(instance, "write_slack_tokens", lambda config, root: None)
+    monkeypatch.setattr(instance, "gh_token", lambda config: "")
+    monkeypatch.setattr(instance, "mounts", lambda config, path, root: [])
+    monkeypatch.setattr(instance, "code_args", lambda: [])
+    monkeypatch.setattr(instance, "DOCKER_SOCKET", tmp_path / "no-socket")
+    config = {"job": {"key": "alpha", "port": 7131}}
+    path = write_config(tmp_path, "alpha")
+    assert "FRSHTY_STANDBY=1" not in instance.run_args(config, path, check=False)
+    (tmp_path / "alpha" / instance.STANDBY_MARKER).write_text("x\n")
+    assert "FRSHTY_STANDBY=1" in instance.run_args(config, path, check=False)
