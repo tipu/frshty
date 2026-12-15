@@ -18,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 import core.state as state
 import core.tmux as tmux_target
-from core.llm import DEEPSEEK_ENV, codex_review_checkout_args, review_checkout_args, with_lsp_shim
+from core.llm import DEEPSEEK_ENV, codex_review_checkout_args, oauth_token_env, review_checkout_args, with_lsp_shim
 from core.paths import frshty_root
 
 MAX_SCROLLBACK = 1024 * 1024
@@ -104,6 +104,7 @@ def claude_cmd(config: dict | None = None, redact: bool = False, cwd: str = "") 
     config_dir = claude_cfg.get("config_dir")
     if config_dir and "CLAUDE_CONFIG_DIR" not in env:
         env["CLAUDE_CONFIG_DIR"] = str(config_dir)
+    env = {**oauth_token_env(claude_cfg), **env}
     if "PATH" in env:
         env["PATH"] = with_lsp_shim(os.path.expanduser(env["PATH"]))
     bin_name = claude_cfg.get("bin", "claude")

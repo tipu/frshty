@@ -337,6 +337,8 @@ pr_autofix = false                # github only: every PR the instance account o
 #                                     # a work board task that selects this project
 #                                     # also runs its agent with this environment
 # args = ["--dangerously-skip-permissions"]  # optional extra args prepended to every Claude invocation
+# use_oauth_token = true              # pass the container's CLAUDE_CODE_OAUTH_TOKEN to claude;
+#                                     # without it claude never sees that token
 # [llm.claude.env]
 # SOME_OTHER_VAR = "value"
 #

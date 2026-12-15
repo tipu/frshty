@@ -578,6 +578,18 @@ def rules_directive(paths: list) -> str:
             + "\n\n" + TICKET_WORKSPACE_RULE)
 
 
+OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
+def oauth_token_env(claude_cfg: dict) -> dict[str, str]:
+    """The container's claude OAuth token as an env override, or {} unless
+    the instance config opts in with [llm.claude] use_oauth_token = true.
+    An instance that does not opt in never authenticates with the token,
+    even when its container holds one."""
+    token = os.environ.get(OAUTH_TOKEN_ENV)
+    return {OAUTH_TOKEN_ENV: token} if claude_cfg.get("use_oauth_token") and token else {}
+
+
 class ClaudeProvider(LLMProvider):
     def __init__(self, config: dict | None = None):
         llm_cfg = (config or {}).get("llm", {})
@@ -591,9 +603,11 @@ class ClaudeProvider(LLMProvider):
         config_dir = claude_cfg.get("config_dir")
         if config_dir and "CLAUDE_CONFIG_DIR" not in self.env_overrides:
             self.env_overrides["CLAUDE_CONFIG_DIR"] = str(config_dir)
+        self.env_overrides = {**oauth_token_env(claude_cfg), **self.env_overrides}
 
     def _env(self) -> dict[str, str]:
         env = {**_env(), lsp_gate.GATE_ENV: "1"}
+        env.pop(OAUTH_TOKEN_ENV, None)
         for key, value in self.env_overrides.items():
             env[key] = os.path.expanduser(value)
         env["PATH"] = with_lsp_shim(env.get("PATH"))
