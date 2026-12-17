@@ -40,7 +40,9 @@ INTEGRATIONS = {
         "grace_minutes": 30,
         "fix": ("Open the Chrome that the Upwork reader drives on the host (the"
                 " [upwork] cdp_url of the instance config) and sign in to"
-                " upwork.com. The next upwork_scan clears this row."),
+                " upwork.com. When a fresh upwork.com tab there shows the Cloudflare"
+                " \"Verify you are human\" check, tick it by hand. The next"
+                " upwork_scan clears this row."),
     },
     "gvoice": {
         "label": "Google Voice",

@@ -37,6 +37,8 @@ BASE = "https://www.upwork.com/api/v3/rooms"
 TRIGGER = "https://www.upwork.com/ab/messages/"
 DEFAULT_CDP = "http://localhost:9222"
 GRAB_TIMEOUT = 60
+CHALLENGE_TITLE = "Just a moment..."
+CHALLENGE_HOST = "challenges.cloudflare.com"
 REQUEST_TIMEOUT = 30
 
 _lock = threading.Lock()
@@ -50,6 +52,17 @@ _sessions: dict[str, dict] = {}
 
 class UpworkAuthError(RuntimeError):
     """No usable session could be lifted out of the local browser."""
+
+
+def _no_session_reason(cdp_url: str, url: str, title: str,
+                       frame_urls: list[str]) -> str:
+    """Why the throwaway tab sent no authorized request, from what it shows."""
+    head = "the messages app sent no authorized request; "
+    if title == CHALLENGE_TITLE or any(CHALLENGE_HOST in f for f in frame_urls):
+        return (head + f"{url} stopped on a Cloudflare \"Verify you are human\""
+                f" check in the browser behind {cdp_url}; open upwork.com there"
+                " and pass the check by hand")
+    return head + f"the profile behind {cdp_url} is probably logged out"
 
 
 class UpworkApiError(RuntimeError):
@@ -106,14 +119,17 @@ def _capture(cdp_url: str, timeout: int) -> dict:
                     break
                 page.wait_for_timeout(500)
             cookies = ctx.cookies()
+            try:
+                title = page.title()
+            except Exception:
+                title = ""
+            shown = (page.url, title, [f.url for f in page.frames])
         finally:
             ctx.remove_listener("request", on_request)
             page.close()
 
     if "authorization" not in found or "org_id" not in found:
-        raise UpworkAuthError(
-            "the messages app sent no authorized request; the profile behind"
-            f" {cdp_url} is probably logged out")
+        raise UpworkAuthError(_no_session_reason(cdp_url, *shown))
     found["cookie"] = "; ".join(
         f"{c['name']}={c['value']}" for c in cookies
         if c["domain"].endswith("upwork.com"))

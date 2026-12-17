@@ -138,3 +138,26 @@ class TestRequests:
         assert seen["method"] == "POST"
         assert seen["path"] == "/rooms/room_1/stories"
         assert seen["body"] == {"story": {"message": "On it."}}
+
+
+class TestNoSessionReason:
+    def test_a_cloudflare_check_is_named_rather_than_a_logout(self):
+        reason = upwork_client._no_session_reason(
+            "http://localhost:9222", "https://www.upwork.com/ab/messages/",
+            "Just a moment...",
+            ["https://www.upwork.com/ab/messages/",
+             "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g"])
+        assert "Cloudflare" in reason
+        assert "logged out" not in reason
+
+    def test_a_challenge_frame_alone_is_enough(self):
+        reason = upwork_client._no_session_reason(
+            "http://localhost:9222", "https://www.upwork.com/ab/messages/",
+            "Messages", ["https://challenges.cloudflare.com/turnstile"])
+        assert "Cloudflare" in reason
+
+    def test_a_page_without_a_check_still_reads_as_logged_out(self):
+        reason = upwork_client._no_session_reason(
+            "http://localhost:9222", "https://www.upwork.com/ab/account-security/login",
+            "Log In - Upwork", ["https://www.upwork.com/ab/account-security/login"])
+        assert reason.endswith("is probably logged out")
