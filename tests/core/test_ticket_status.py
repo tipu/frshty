@@ -279,11 +279,26 @@ class TestBlockedResume:
         assert not can_transition("blocked", "testing")
         assert not can_transition("blocked", "testing", blocked_from="planning")
 
-    def test_blocked_cannot_skip_ahead_to_pr_ready(self):
-        """Resume returns to a stage that runs its gates again. It is not a
-        shortcut past them."""
+    def test_blocked_goes_to_pr_ready_where_its_parked_stage_could(self):
+        """LSC-34 timed out in `proving` after its proof was written. The
+        operator could move a `proving` ticket to `pr_ready`, so the block
+        that parked it does not take that move away."""
+        for stage in ("reviewing", "testing", "proving"):
+            assert transition("blocked", "pr_ready", blocked_from=stage,
+                              operator=True) == "pr_ready"
+
+    def test_only_the_operator_moves_blocked_to_pr_ready(self):
+        """A task that finishes after the operator blocked the ticket must
+        not carry it on to `pr_ready`."""
         with pytest.raises(ValueError, match="Illegal transition"):
-            transition("blocked", "pr_ready", blocked_from="pr_ready")
+            transition("blocked", "pr_ready", blocked_from="proving")
+
+    def test_blocked_cannot_skip_ahead_to_pr_ready(self):
+        """Without a stage that may reach `pr_ready`, the block is not a
+        shortcut past the gates."""
+        for stage in (None, "planning", "pr_ready", "bogus"):
+            with pytest.raises(ValueError, match="Illegal transition"):
+                transition("blocked", "pr_ready", blocked_from=stage, operator=True)
 
     def test_blocked_cannot_skip_ahead_to_in_review(self):
         with pytest.raises(ValueError, match="Illegal transition"):
@@ -314,7 +329,7 @@ EXPECTED_EDGES = {
     "done": {"new", "pr_ready", "testing", "proving", "in_review"},
     "epic": set(),
     "ignored": {"new"},
-    "blocked": {"new", "planning", "reviewing", "testing", "proving"},
+    "blocked": {"new", "planning", "reviewing", "testing", "proving", "pr_ready"},
 }
 
 
@@ -365,8 +380,11 @@ class TestFullMatrix:
             or dst in EXPECTED_EDGES[src]
         )
         blocked_from = dst if src == "blocked" else None
+        operator = src == "blocked" and dst == "pr_ready"
+        if operator:
+            blocked_from = "proving"
         if expected_legal:
-            assert transition(src, dst, blocked_from=blocked_from) == dst
+            assert transition(src, dst, blocked_from=blocked_from, operator=operator) == dst
         else:
             with pytest.raises(ValueError, match="Illegal transition"):
-                transition(src, dst, blocked_from=blocked_from)
+                transition(src, dst, blocked_from=blocked_from, operator=operator)

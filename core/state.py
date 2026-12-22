@@ -428,7 +428,8 @@ def _blocked_origin(key: str, current: dict) -> str | None:
 
 
 def transition_ticket(key: str, new_status: str, *, reason: str = "",
-                      in_tx: Callable[[Any], None] | None = None, **fields) -> dict:
+                      in_tx: Callable[[Any], None] | None = None,
+                      operator: bool = False, **fields) -> dict:
     """Atomically transition a ticket to new_status with optional co-field updates.
 
     Enforces the legal-transition graph via core.ticket_status.transition() and
@@ -442,7 +443,8 @@ def transition_ticket(key: str, new_status: str, *, reason: str = "",
     prior_status = current.get("status", "new")
     blocked_from = _blocked_origin(key, current)
     try:
-        _transition(prior_status, new_status, blocked_from=blocked_from)
+        _transition(prior_status, new_status, blocked_from=blocked_from,
+                    operator=operator)
     except ValueError as e:
         _record_transition(
             _active_key(), key, prior_status, new_status,
@@ -459,7 +461,8 @@ def transition_ticket(key: str, new_status: str, *, reason: str = "",
         try:
             merged["status"] = _transition(
                 cur_status, new_status,
-                blocked_from=cur.get("blocked_from") or blocked_from)
+                blocked_from=cur.get("blocked_from") or blocked_from,
+                operator=operator)
         except ValueError as e:
             raise TicketStateError(str(e)) from e
         _record_block_origin(merged, cur_status)

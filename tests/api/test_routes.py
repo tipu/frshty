@@ -358,6 +358,15 @@ class TestBlockedResumeEndpoint:
         assert resp.status_code == 200, resp.text
         assert state.load("tickets")["T-1"]["status"] == "testing"
 
+    def test_blocked_from_proving_moves_to_pr_ready(self, client):
+        state.save("tickets", {"T-1": {"status": "proving", "slug": "T-1-s"}})
+        state.transition_ticket("T-1", "blocked")
+        resp = client.post("/api/tickets/T-1/status", json={"status": "pr_ready"})
+        assert resp.status_code == 200, resp.text
+        ts = state.load("tickets")["T-1"]
+        assert ts["status"] == "pr_ready"
+        assert "blocked_from" not in ts
+
     def test_resume_to_another_stage_is_refused(self, client):
         state.save("tickets", {"T-1": {"status": "planning", "slug": "T-1-s"}})
         state.transition_ticket("T-1", "blocked")

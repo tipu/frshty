@@ -49,26 +49,31 @@ _ALLOWED: dict[TicketStatus, set[TicketStatus]] = {
     TicketStatus.ignored:    {TicketStatus.new},  # only legal exit is un-ignore → new
     TicketStatus.blocked:    {TicketStatus.new, TicketStatus.planning,
                              TicketStatus.reviewing, TicketStatus.testing,
-                             TicketStatus.proving},
+                             TicketStatus.proving, TicketStatus.pr_ready},
 }
 
 
-def can_transition(current: str, target: str, *, blocked_from: str | None = None) -> bool:
+def can_transition(current: str, target: str, *, blocked_from: str | None = None,
+                   operator: bool = False) -> bool:
     try:
-        transition(current, target, blocked_from=blocked_from)
+        transition(current, target, blocked_from=blocked_from, operator=operator)
     except ValueError:
         return False
     return True
 
 
-def transition(current: str, target: str, *, blocked_from: str | None = None) -> str:
+def transition(current: str, target: str, *, blocked_from: str | None = None,
+               operator: bool = False) -> str:
     """The legal next status, or ValueError.
 
     `blocked_from` is the status a blocked ticket was parked from. The table
     above says which shapes of resume exist at all; this argument says which
     one this ticket has earned. A caller that does not supply it leaves
     `new` as the only exit, which is what `blocked` meant before resume
-    existed, so an unknown history never widens anything.
+    existed, so an unknown history never widens anything. An `operator`
+    may also move a blocked ticket to `pr_ready` when the stage that parked
+    it may go there, because the operator could make that same move from
+    that stage. A task that finishes after the block never takes that move.
     """
     cur = TicketStatus(current)
     tgt = TicketStatus(target)
@@ -78,6 +83,17 @@ def transition(current: str, target: str, *, blocked_from: str | None = None) ->
         return tgt.value
     if tgt not in _ALLOWED.get(cur, set()):
         raise ValueError(f"Illegal transition: {cur.value} -> {tgt.value}")
+    if cur is TicketStatus.blocked and tgt is TicketStatus.pr_ready:
+        try:
+            parked = TicketStatus(blocked_from) if blocked_from else None
+        except ValueError:
+            parked = None
+        if not operator or parked is None or tgt not in _ALLOWED.get(parked, set()):
+            raise ValueError(
+                f"Illegal transition: {cur.value} -> {tgt.value}; "
+                f"blocked from {blocked_from or 'nowhere recorded'}"
+            )
+        return tgt.value
     if cur is TicketStatus.blocked and tgt is not TicketStatus.new \
             and tgt.value != blocked_from:
         raise ValueError(

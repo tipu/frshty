@@ -1338,8 +1338,10 @@ def _resume_takes_the_repo_gate(ts: dict, target: str) -> bool:
     `start_planning` takes, so two resumes cannot both pass the check and then
     both transition.
     """
-    return (ts.get("status") == TicketStatus.blocked.value
-            and target in _tickets_mod._GATE_OCCUPYING_STATUSES)
+    auto_merge = bool(_config.get("pr", {}).get("auto_merge"))
+    statuses = (_tickets_mod._GATE_OCCUPYING_AUTO_MERGE if auto_merge
+                else _tickets_mod._GATE_OCCUPYING_STATUSES)
+    return ts.get("status") == TicketStatus.blocked.value and target in statuses
 
 
 @router.post("/api/tickets/{key}/status")
@@ -1375,7 +1377,8 @@ def api_set_ticket_status(key: str, body: dict):
                     {"error": f"cannot resume to {target}: repo busy with {blocker}"},
                     status_code=409)
         try:
-            _transition_and_advance(key, target=target, reason="manual status override", **fields)
+            _transition_and_advance(key, target=target, reason="manual status override",
+                                    operator=True, **fields)
         except state.TicketStateError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
     log.emit("ticket_status_override", f"Manual override {old_status} → {target} for {key}",

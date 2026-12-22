@@ -1777,7 +1777,11 @@ frshtyApp({
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({status: newStatus}),
             });
-            if (r.ok) load();
+            if (!r.ok) {
+                try { alert((await r.json()).error || `status change failed: ${r.status}`); }
+                catch (e) { alert(`status change failed: ${r.status}`); }
+            }
+            load();
         }
 
         async function startDev() {
