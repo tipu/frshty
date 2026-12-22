@@ -22,6 +22,7 @@ import core.lsp_gate as lsp_gate
 import core.log as log
 from core.standby import standby
 import core.redact as redact
+import core.step_cleanup as step_cleanup
 import core.state as _state
 from core.job_logs import active_live_log_path, active_live_pid_path
 from core.paths import review_checkout
@@ -668,11 +669,14 @@ class ClaudeProvider(LLMProvider):
             except OSError:
                 log_fh = None
 
+        env = {**self._env(), **(env_extra or {})}
+        if step_cleanup.STEP_RUN_ENV in (env_extra or {}):
+            env["PATH"] = os.pathsep.join([str(step_cleanup.SHIM_DIR), env.get("PATH", "")])
         try:
             try:
                 proc = subprocess.Popen(
                     cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    cwd=str(cwd) if cwd else None, env={**self._env(), **(env_extra or {})},
+                    cwd=str(cwd) if cwd else None, env=env,
                     text=True, bufsize=1, errors="replace",
                     start_new_session=True,
                 )
