@@ -16,6 +16,7 @@ import core.git_util as git_util
 
 import core.log as log
 import core.state as state
+import core.step_cleanup as step_cleanup
 from core.claude_runner import run_claude_code, run_haiku, parse_structured, strict_object
 from core.commit_message import COMMIT_SUBJECT_RULE, HOOKS_RULE, commit_subject, keyed, merge_message_args
 from core.llm import NO_BACKGROUND_WAIT_CEILING, NO_PUBLISH_RULE, rules_directive
@@ -1999,6 +2000,22 @@ def enter_proving(ctx: TaskContext) -> TaskResult:
     return TaskResult("ok", artifacts={"has_proof_md": True})
 
 
+_PASSED_PROOF = re.compile(r"PROOF:\s*(DEMOED|NOT_APPLICABLE)\b")
+
+
+def _proof_passed(proof_md: Path) -> bool:
+    """Whether proof.md opens with a passed marker.
+
+    A prove session can write its proof and then never exit, because it still
+    waits on a dev server it started. The proof on disk is the step's result,
+    so a run that ends that way has still proved the ticket."""
+    try:
+        text = proof_md.read_text().strip()
+    except OSError:
+        return False
+    return bool(_PASSED_PROOF.match(text.splitlines()[0] if text else ""))
+
+
 def _record_proof_fingerprint(ctx: TaskContext) -> None:
     """Record the branch state this proof stands for.
 
@@ -2069,14 +2086,22 @@ def prove(ctx: TaskContext) -> TaskResult:
              meta={"ticket": ctx.ticket_key, "feedback": bool(feedback)})
     _kill_stray_recorders()
     sid, resume = _claim_session(ctx, "prove")
+    run_id = uuid.uuid4().hex
     try:
         result = _run_pipeline_agent(prompt, rules_files=_ticket_rules(ctx), cwd=ticket_dir, timeout=PROOF_TIMEOUT,
-                                     session_id=sid, resume=resume)
+                                     session_id=sid, resume=resume,
+                                     env_extra={step_cleanup.STEP_RUN_ENV: run_id})
     finally:
         _kill_stray_recorders()
+        step_cleanup.stop_leftovers(run_id, ticket_dir, ctx.ticket_key)
     if result is None:
         _drop_session(ctx, "prove")
-        return TaskResult("failed", "claude returned non-zero or empty")
+        if not _proof_passed(proof_out):
+            return TaskResult("failed", "claude returned non-zero or empty")
+        log.emit("ticket_prove_ended_after_proof",
+                 f"{ctx.ticket_key}: the prove session did not exit cleanly, "
+                 f"but docs/proof.md records a passed proof",
+                 meta={"ticket": ctx.ticket_key})
     if feedback:
         def _clear_feedback(t: dict) -> dict:
             t.pop("proof_feedback", None)

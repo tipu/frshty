@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+rest=
+IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+  [ -n "$d" ] && [ "$(cd "$d" 2>/dev/null && pwd -P)" = "$here" ] && continue
+  rest="${rest:+$rest:}$d"
+done
+real=$(PATH=$rest command -v docker) || { echo "docker: command not found" >&2; exit 127; }
+if [ -n "$FRSHTY_STEP_RUN" ]; then
+  args=("$@")
+  i=0
+  while [ $i -lt ${#args[@]} ]; do
+    case "${args[$i]}" in
+      --config|-c|--context|-H|--host|-l|--log-level|--tlscacert|--tlscert|--tlskey) i=$((i + 2)) ;;
+      -*) i=$((i + 1)) ;;
+      *) break ;;
+    esac
+  done
+  [ "${args[$i]}" = container ] && i=$((i + 1))
+  case "${args[$i]}" in
+    run|create)
+      exec "$real" "${args[@]:0:$((i + 1))}" --label "frshty.step-run=$FRSHTY_STEP_RUN" "${args[@]:$((i + 1))}" ;;
+  esac
+fi
+exec "$real" "$@"
