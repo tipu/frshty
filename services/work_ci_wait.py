@@ -9,14 +9,16 @@ the work debrief loop, reads the checks of that pull request and, once they
 pass or fail, sends the result into the agent's pane, so the session goes on
 without spending a turn per poll.
 
-The checks are read with GitHubPlatform.get_pr_checks, under the gh account
-of the project the run was launched for, in the repository the run's working
-directory pushes to. A line `waiting on owner/repo#N checks` names another
-repository, and the ci_wait event keeps it as `repo`. When GitHub answers that
-the pull request does not exist, the agent is resumed with that fact on the
-same scan. A wait that sees no checks for CI_WAIT_NO_CHECKS_MINUTES,
-or no result for CI_WAIT_MAX_MINUTES, resumes the agent with that fact rather
-than holding it forever. A ci_wait_done event closes the wait; it is written
+The checks are read with the get_pr_checks of the platform that
+make_platform builds from the config of the project the run was launched for,
+in the repository the run's working directory pushes to. A GitHub project
+reads them with gh under its gh account. A Bitbucket project reads them from
+the Bitbucket API of its workspace and never runs gh. A line
+`waiting on owner/repo#N checks` names another repository, and the ci_wait
+event keeps it as `repo`. When GitHub answers that the pull request does not
+exist, the agent is resumed with that fact on the same scan. A wait that sees
+no checks for CI_WAIT_NO_CHECKS_MINUTES, or no result for CI_WAIT_MAX_MINUTES,
+resumes the agent with that fact rather than holding it forever. A ci_wait_done event closes the wait; it is written
 only after the message reached the pane, so a failed send is tried again on
 the next scan.
 """
@@ -27,7 +29,7 @@ from datetime import datetime, timezone
 import core.db as db
 import core.git_util as git_util
 import core.log as log
-from features.platforms import GitHubPlatform
+from features.platforms import BitbucketPlatform, GitHubPlatform, make_platform
 from features.pr_ci import ci_summary, failing_check_names
 from services import work_launch, work_store
 
@@ -54,12 +56,11 @@ def _repo_slug(cwd: str) -> str:
     return f"{match.group(1)}/{match.group(2)}" if match else ""
 
 
-def _platform(env_key: str, slug: str) -> GitHubPlatform:
-    """A GitHub reader for `slug` under the gh account of the run's project."""
+def _platform(env_key: str) -> GitHubPlatform | BitbucketPlatform | None:
+    """The platform of the run's project, None when that project has no config."""
     config = (work_launch._instance_config(env_key) if env_key
-              else work_launch.personal_config()) or {}
-    account = (config.get("github") or {}).get("account") or ""
-    return GitHubPlatform({"github": {"repo": slug, "account": account}, "workspace": {}})
+              else work_launch.personal_config())
+    return make_platform(config) if config else None
 
 
 def _minutes_since(stamp: str, now: datetime) -> float:
@@ -76,10 +77,18 @@ def _result(row: dict, now: datetime) -> str:
     slug = row["repo"] or _repo_slug(row["cwd"])
     age = _minutes_since(row["waited_at"], now)
     if not slug:
-        return ("the board could not read the GitHub repository of "
+        return ("the board could not read the repository of "
                 f"{row['cwd'] or 'this run'}, so it did not watch the checks")
-    platform = _platform(row["env_key"] or "", slug)
-    checks = platform.get_pr_checks(slug, row["pr"])
+    platform = _platform(row["env_key"] or "")
+    if platform is None:
+        return "the board has no config for this project, so it did not watch the checks"
+    repo = slug
+    if isinstance(platform, BitbucketPlatform):
+        owner, repo = slug.split("/", 1)
+        if owner.lower() != platform.org.lower():
+            return (f"the board reads Bitbucket checks only in the workspace {platform.org}, "
+                    f"so it did not watch the checks of {slug}#{row['pr']}")
+    checks = platform.get_pr_checks(repo, row["pr"])
     summary = ci_summary(checks)
     if summary == "passing":
         return "every check passed"
@@ -89,7 +98,8 @@ def _result(row: dict, now: datetime) -> str:
         if age >= CI_WAIT_NO_CHECKS_MINUTES:
             return f"no checks were reported in {CI_WAIT_NO_CHECKS_MINUTES} minutes"
         return ""
-    if checks is None and platform.pr_missing(slug, row["pr"]):
+    if (checks is None and isinstance(platform, GitHubPlatform)
+            and platform.pr_missing(slug, row["pr"])):
         return (f"GitHub answered that {slug}#{row['pr']} does not exist, "
                 "or that the gh account of this project cannot see it")
     if checks is None:
