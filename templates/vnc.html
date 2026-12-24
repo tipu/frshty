@@ -70,12 +70,18 @@ if (!data.x11vnc) {
   document.getElementById("connect").disabled = true;
   setStatus("x11vnc is not installed on this machine");
 } else if (!data.displays.length) {
-  setStatus("no X displays found");
+  setStatus("no X display shows a window");
 } else {
   const wanted = new URLSearchParams(location.search).get("display");
-  if (wanted && data.displays.includes(wanted)) select.value = wanted;
-  setStatus(`${data.displays.length} display(s)`);
-  if (wanted) connect();
+  if (wanted && data.displays.includes(wanted)) {
+    select.value = wanted;
+    setStatus(`${data.displays.length} display(s)`);
+    connect();
+  } else if (wanted) {
+    setStatus(`display ${wanted} is not available; ${data.displays.length} display(s)`);
+  } else {
+    setStatus(`${data.displays.length} display(s)`);
+  }
 }
 </script>
 </body>
