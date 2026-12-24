@@ -62,10 +62,7 @@
 #        container, because down removes that container.
 # front  writes peers.toml into every config volume, runs the gateway on
 #        127.0.0.1:7130, runs Caddy on port 80 with basic auth in front of it,
-#        and makes the firewall deny every incoming port but 22, 80 and 443.
-#        Caddy also imports the site files of volume frshty-web-sites, which
-#        scripts/web_host.sh writes, and keeps its certificates in volume
-#        frshty-caddy-data.
+#        and makes the firewall deny every incoming port but 22 and 80.
 # tunnel installs a user systemd unit on this machine that forwards
 #        127.0.0.1:<port> on the server to <target> on this network over ssh.
 # browser runs one real Chrome on one hidden Xvfb display in container
@@ -468,9 +465,7 @@ front() {
         --entrypoint python -v frshty-gateway-config:/app/config "$IMAGE" /app/gateway.py --port "$GATEWAY_PORT"
     hash=$(printf '%s' "$BASIC_PASS" | remote docker run --rm -i caddy:2 caddy hash-password)
     case "$hash" in '$2'[aby]'$'*) ;; *) echo "front: caddy hash-password failed" >&2; exit 1 ;; esac
-    local caddyfile="import /etc/caddy/sites/*.caddy
-
-:80 {
+    local caddyfile=":80 {
 	basic_auth {
 		$BASIC_USER $hash
 	}
@@ -478,12 +473,10 @@ front() {
 }"
     remote sh -c 'docker rm -f caddy frshty-caddy >/dev/null 2>&1 || true'
     remote docker run -d --restart unless-stopped --name caddy --network host \
-        -v frshty-web-sites:/etc/caddy/sites:ro -v frshty-web-static:/srv/static:ro \
-        -v frshty-caddy-data:/data -v frshty-caddy-config:/config \
         -e "CADDYFILE=$caddyfile" --entrypoint sh caddy:2 -c \
         'printf "%s\n" "$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile'
     remote setsid -w sh -c 'ufw --force reset >/dev/null && ufw default deny incoming >/dev/null && ufw default allow outgoing >/dev/null &&
-        ufw allow 22/tcp >/dev/null && ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null && ufw --force enable >/dev/null && ufw status verbose' < /dev/null
+        ufw allow 22/tcp >/dev/null && ufw allow 80/tcp >/dev/null && ufw --force enable >/dev/null && ufw status verbose' < /dev/null
 }
 
 tunnel() {
