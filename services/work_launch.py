@@ -931,6 +931,23 @@ def _correspondence_rule(config: dict) -> str:
             "operator has to send it. ")
 
 
+def _ci_wait_rule(config: dict) -> str:
+    """How an agent hands a wait on pull request checks to the board, in the
+    words of the platform the board reads those checks on for this run."""
+    if ((config.get("job") or {}).get("platform")) == "bitbucket":
+        workspace = (config.get("bitbucket") or {}).get("org") or "workspace"
+        return ("To wait for the checks of a Bitbucket pull request, end your turn "
+                "with the line `waiting on PR #N checks`, where N is the pull request "
+                "number; the board reads the build statuses of that pull request from "
+                "Bitbucket and resumes you with the result. For a pull request in "
+                "another repository, write "
+                f"`waiting on {workspace}/repo#N checks`. ")
+    return ("To wait for the checks of a pull request, end your turn with the line "
+            "`waiting on PR #N checks`, where N is the pull request number; the "
+            "board polls the checks and resumes you with the result. For a pull "
+            "request in another repository, write `waiting on owner/repo#N checks`. ")
+
+
 def _start(item_id: int, plan: dict, slack: bool, brief: str) -> dict:
     objective, contexts, agent = plan["objective"], plan["contexts"], plan["agent"]
     config, source_block = plan["config"], plan["source_block"]
@@ -995,10 +1012,7 @@ def _start(item_id: int, plan: dict, slack: bool, brief: str) -> dict:
             "runs the wait holds the pattern in its own command line, so the pgrep "
             "always finds it and the wait never ends. A foreground sleep "
             "over 30 seconds, `gh pr checks --watch` and `gh run watch` are refused. "
-            "To wait for the checks of a pull request, end your turn with the line "
-            "`waiting on PR #N checks`, where N is the pull request number; the "
-            "board polls the checks and resumes you with the result. For a pull "
-            "request in another repository, write `waiting on owner/repo#N checks`. "
+            + _ci_wait_rule(env_config) +
             "When you stop, state a one-line checkpoint that starts with `Checkpoint:`. "
             + work_store.PROGRESS_RULE + work_store.RUN_BUDGET_RULE
             + (work_store.LIVE_CHECK_RULE if live_check.enabled(config) else "")
