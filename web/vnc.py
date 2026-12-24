@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -24,7 +25,8 @@ def vnc_page():
 
 @router.get("/api/vnc/displays")
 async def api_vnc_displays():
-    return {"displays": vnc.displays(_state_auth_files()), "x11vnc": vnc.x11vnc_bin() is not None}
+    shown = await asyncio.to_thread(vnc.viewable_displays, _state_auth_files())
+    return {"displays": shown, "x11vnc": vnc.x11vnc_bin() is not None}
 
 
 @router.websocket("/ws/vnc/{display}")
