@@ -2,8 +2,9 @@ Feature: Instance container lifecycle and local deploy
   Every instance can run in a container of its own, built from one image "frshty-instance:latest".
   scripts/instance.py builds, checks, starts, stops, recreates and reloads the containers.
   The container entrypoint proves its SSH key and git access, then supervises frshty.py.
-  scripts/deploy_local.sh merges origin/main into the shared checkout and reloads every container.
-  Source: scripts/instance.py, scripts/container_boot.py, core/ssh_keys.py, scripts/deploy_local.sh, scripts/systemd/frshty-ensure.timer, tests/test_instance_ensure.py, tests/test_instance_reload.py, tests/core/test_ssh_keys.py
+  scripts/deploy_local.sh merges origin/main into the shared checkout and deploys it to every container.
+  scripts/auto_deploy.sh runs deploy_local.sh whenever origin/main changes.
+  Source: scripts/instance.py, scripts/container_boot.py, core/ssh_keys.py, scripts/deploy_local.sh, scripts/auto_deploy.sh, scripts/systemd/frshty-ensure.timer, tests/test_instance_ensure.py, tests/test_instance_reload.py, tests/test_instance_deploy.py, tests/core/test_ssh_keys.py
 
   Background:
     Given the host directory "~/.frshty-containers" is the containers root
@@ -285,7 +286,7 @@ Feature: Instance container lifecycle and local deploy
       Then the child is terminated
       And the entrypoint exits with the child exit code and does not restart it
 
-  Rule: deploy_local.sh merges main and reloads, and fails when either step fails
+  Rule: deploy_local.sh merges main and deploys it, and fails when either step fails
 
     Scenario Outline: Deploy refuses an unsafe checkout
       Given the shared checkout <state>
@@ -299,13 +300,14 @@ Feature: Instance container lifecycle and local deploy
         | does not merge cleanly with origin/main                 | deploy: origin/main does not merge cleanly into <checkout>; resolve it in a throwaway worktree |
         | holds ignored or untracked files that origin/main would overwrite | deploy: origin/main would overwrite untracked files in <checkout>:    |
 
-    Scenario: Deploy merges origin/main and reloads the containers
+    Scenario: Deploy merges origin/main and updates the containers
       Given the shared checkout is on main and clean
       When "scripts/deploy_local.sh" runs
       Then it fetches origin main and merges it with "git merge --no-edit" when main is not already contained
       And it verifies origin/main is an ancestor of HEAD
-      And it runs "scripts/instance.py reload"
-      And it prints "deploy: <checkout> at <short sha>, instance containers reloaded"
+      And it runs "scripts/instance.py deploy"
+      And it records the commit in "frshty-deployed" of the git common directory
+      And it prints "deploy: <checkout> at <short sha>, instance containers deployed"
 
     Scenario: FRSHTY_CHECKOUT selects the checkout
       Given FRSHTY_CHECKOUT is set
@@ -322,13 +324,63 @@ Feature: Instance container lifecycle and local deploy
       When "scripts/deploy_local.sh" runs
       Then it prints "the pre-push name guard is not installed" to stderr
 
-    Scenario: A Dockerfile change rebuilds the image
-      Given the merge changed the Dockerfile
+    Scenario: A failed deploy fails the script
+      Given "scripts/instance.py deploy" exits with code 1
       When "scripts/deploy_local.sh" runs
-      Then it runs "scripts/instance.py build" before the reload
-      And it says each container runs the new image after "scripts/instance.py up"
+      Then the script exits with a non-zero code
+      And it does not record the commit
 
-    Scenario: A failed reload fails the deploy
-      Given "scripts/instance.py reload" exits with code 1
-      When "scripts/deploy_local.sh" runs
-      Then the deploy exits with a non-zero code
+  Rule: instance.py deploy brings every running instance container to HEAD
+
+    Scenario: A sidecar is not an instance container
+      Given a container "alpha-browser" carries the label "frshty.instance=alpha"
+      When "scripts/instance.py deploy" runs
+      Then "alpha-browser" is left alone
+
+    Scenario: A code change reloads a container that mounts the checkout
+      Given "frshty-alpha" mounts the checkout at "/app"
+      When "scripts/instance.py deploy" runs after a commit that changes only code
+      Then the image is not rebuilt
+      And "frshty-alpha" is reloaded
+
+    Scenario: A code change is copied into a container that runs the code of its image
+      Given nothing is mounted at "/app" of "frshty-alpha"
+      When "scripts/instance.py deploy" runs after a commit that changes only code
+      Then the image is rebuilt from HEAD
+      And the files of HEAD replace "/app" except "/app/config"
+      And "frshty-alpha" is reloaded, so its agent sessions live on
+
+    Scenario: A Dockerfile change replaces the containers
+      Given HEAD changes the Dockerfile, scripts/container_boot.py or core/drain.py
+      When "scripts/instance.py deploy" runs
+      Then the image is rebuilt
+      And each instance container is made again from it
+
+    Scenario: A replacement that does not start is undone
+      Given the new container of "frshty-alpha" does not start frshty.py within 180 seconds, or frshty.py does not live for 20 seconds
+      When "scripts/instance.py deploy" replaces "frshty-alpha"
+      Then the old container starts again under its name
+      And the command exits with code 1
+
+    Scenario: An instance container cannot replace itself
+      Given "scripts/instance.py deploy" runs inside "frshty-alpha"
+      When "frshty-alpha" needs a new container
+      Then the command leaves it alone and exits with code 1
+
+  Rule: auto_deploy.sh keeps a host on origin/main
+
+    Scenario: A new commit on main is deployed
+      Given origin/main differs from the commit in "frshty-deployed"
+      When "scripts/auto_deploy.sh" runs
+      Then it runs "scripts/deploy_local.sh"
+
+    Scenario: A deployed commit is left alone
+      Given origin/main is the commit in "frshty-deployed"
+      When "scripts/auto_deploy.sh" runs
+      Then it deploys nothing and exits with code 0
+
+    Scenario: A commit that fails is tried again
+      Given "scripts/deploy_local.sh" fails for a commit
+      When "scripts/auto_deploy.sh --loop" runs
+      Then it tries that commit again after 600, 2400 and 5400 seconds, and then at least every 6 hours
+      And it tries at once when origin/main moves

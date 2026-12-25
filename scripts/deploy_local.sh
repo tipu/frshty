@@ -38,7 +38,6 @@ if [ -n "$clobbered" ]; then
   echo "$clobbered" >&2
   exit 1
 fi
-previous="$(git -C "$CHECKOUT" rev-parse HEAD)"
 if ! git -C "$CHECKOUT" merge-base --is-ancestor "$target" HEAD; then
   git -C "$CHECKOUT" merge --no-edit "$target"
 fi
@@ -50,9 +49,6 @@ else
   echo "deploy: $CHECKOUT/config/name_guard_terms.tsv is missing; the pre-push name guard is not installed" >&2
 fi
 
-if ! git -C "$CHECKOUT" diff --quiet "$previous" HEAD -- Dockerfile; then
-  python3 "$CHECKOUT/scripts/instance.py" build
-  echo "deploy: the Dockerfile changed; the image is rebuilt, and each container runs it after scripts/instance.py up" >&2
-fi
-python3 "$CHECKOUT/scripts/instance.py" reload
-echo "deploy: $CHECKOUT at $(git -C "$CHECKOUT" rev-parse --short HEAD), instance containers reloaded"
+python3 "$CHECKOUT/scripts/instance.py" deploy
+echo "$target" > "$(git -C "$CHECKOUT" rev-parse --path-format=absolute --git-common-dir)/frshty-deployed"
+echo "deploy: $CHECKOUT at $(git -C "$CHECKOUT" rev-parse --short HEAD), instance containers deployed"

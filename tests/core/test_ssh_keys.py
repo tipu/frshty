@@ -478,7 +478,7 @@ class TestInstanceLauncher:
         calls = []
         pids = iter(["10", "20"])
         monkeypatch.setattr(mod, "instance_containers", lambda: ["frshty-apexco"])
-        monkeypatch.setattr(mod, "app_pid", lambda name: next(pids))
+        monkeypatch.setattr(mod, "app_pid", lambda name, program=None: next(pids))
 
         def run(cmd, **kwargs):
             calls.append(cmd)
