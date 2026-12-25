@@ -79,8 +79,9 @@ Feature: Autopilot sweep
     Scenario: A long Slack transcript keeps its last 4000 characters
       Given a Slack thread transcript has 6000 characters
       When the sweep builds the ask detail
-      Then the detail starts with "[older messages cut]"
-      And the detail holds the last 4000 characters in a fence longer than any backtick run inside
+      Then the detail is a fence longer than any backtick run inside
+      And the text in the fence starts with "[older messages cut]"
+      And the text in the fence holds the last 4000 characters
 
     Scenario: A source that fails does not stop the others
       Given the Slack source raises "down"
@@ -196,7 +197,7 @@ Feature: Autopilot sweep
 
     Scenario: The playbook runs every stage in pipeline order
       When frshty builds the ticket playbook
-      Then the stage headings are new, planning, reviewing, testing, testing, proving, pr_ready, in_review
+      Then the stage headings are new, planning, reviewing, testing, testing (scope review), proving, pr_ready, in_review
       And each stage carries the pipeline's own prompt
       And no pipeline placeholder is left unfilled
 

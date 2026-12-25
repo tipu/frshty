@@ -13,7 +13,7 @@ Feature: Upwork inbox, reply drafts and replies
 
     Scenario: A disabled feature reads nothing
       Given features.upwork is off
-      When the upwork_scan task runs
+      When the upwork inbox check runs
       Then the result is messages 0, rooms 0, proposed 0 and skipped "features.upwork is off"
 
     Scenario: A room whose recent timestamp did not move is not fetched

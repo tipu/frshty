@@ -69,7 +69,7 @@ Feature: Consensus scope review gate
     Scenario: The report records every voice and the vote
       When scope_review records a verdict
       Then docs/scope-review.md holds a "Votes:" line
-      And docs/scope-review.md holds one section per voice with its text
+      And docs/scope-review.md holds one section per voice that voted, with its text
       And docs/scope-review.md ends with "SCOPE VERDICT: PASS" or "SCOPE VERDICT: FAIL"
       And ABC-123 records scope_review with fingerprint, verdict, reason and time
 
@@ -143,7 +143,8 @@ Feature: Consensus scope review gate
       When fix_scope_findings runs
       Then ABC-123 has scope_fix attempts 1
       And frshty emits "ticket_scope_fix_started"
-      And the removal is committed with "chore: ABC-123 remove out-of-scope changes"
+      And the removal is committed with a subject that describes the diff
+      And the subject falls back to "chore: ABC-123 remove out-of-scope changes"
       And docs/scope-fix.md is written
       And frshty emits "ticket_scope_fix_committed"
 
@@ -187,7 +188,7 @@ Feature: Consensus scope review gate
         | docs/scope-review.md names no offending change     | fails with "the scope review report names no change to correct" and hard_block true |
         | the scope fix attempts are 2                       | is skipped with "scope correction already ran 2 times"                  |
         | the branch moved since the recorded verdict        | is skipped with "the branch moved since the verdict; a fresh review runs first" |
-        | the recorded verdict is "pass"                     | fails with "the recorded verdict for this branch is not fail"           |
+        | the recorded verdict is "pass"                     | fails with "the recorded verdict for this branch is not fail, so this pass has nothing to correct" |
         | the agent leaves the branch diff unchanged         | fails with "scope correction left the branch diff unchanged"            |
 
     Scenario: A blocked commit leaves the pass open

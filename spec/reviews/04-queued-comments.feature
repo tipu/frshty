@@ -1,7 +1,7 @@
 Feature: Queued review comments
   Each finding of a review becomes a queued comment.
   The operator edits, moves, adds, deletes, simplifies and publishes queued comments on the review page.
-  Every route takes a provider query value, and the default provider is "claude".
+  Every route except simplify takes a provider query value, and the default provider is "claude".
   Source: web/reviews.py, features/reviewer.py, services/review_store.py, templates/review_detail.html, tests/api/test_review_comment_index.py
 
   Background:
@@ -146,7 +146,7 @@ Feature: Queued review comments
 
   Rule: The review page drives the queue one comment at a time
 
-    Scenario: Publish saves the draft first and asks for confirmation
+    Scenario: Publish asks for confirmation, then saves the draft and submits it
       Given the operator opens /reviews/app-repo/42
       When the operator clicks "Publish" on comment 0
       Then the page asks "Publish comment on app.py:10?"

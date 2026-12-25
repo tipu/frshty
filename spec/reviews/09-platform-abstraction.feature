@@ -93,9 +93,9 @@ Feature: Platform abstraction for GitHub and Bitbucket
       Examples:
         | platform  | result                  | diff        |
         | github    | succeeds                | the text    |
-        | github    | exits with an error     | empty       |
+        | github    | exits with an error     | None        |
         | bitbucket | answers HTTP 200        | the text    |
-        | bitbucket | answers HTTP 403        | empty       |
+        | bitbucket | answers HTTP 403        | None        |
 
     Scenario: GitHub comments join review threads, review bodies and plain comments
       Given the instance platform is "github"

@@ -312,7 +312,7 @@ Feature: Scheduler, beat thread, cron ticker and quiet hours
       Given the quiet hours are [23, 7]
       And the delay lands at <landed> local
       When compute_delay_time runs
-      Then the result is <result> local with a random minute
+      Then the result is <result> local, where xx is a random minute
 
       Examples:
         | landed        | result         |

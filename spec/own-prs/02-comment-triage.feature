@@ -219,7 +219,7 @@ Feature: Reviewer comment triage on own pull requests
     Scenario: The ticket comment ledger is imported once before the first pass
       Given the record for app-repo#42 has no flag "ledger_imported"
       When the poll reads the comments
-      Then the rows of pr_comments.json for app-repo#42 are copied into comment_state
+      Then each row of pr_comments.json for a comment of app-repo#42 the platform still reports is copied into comment_state
       And the record for app-repo#42 holds the flag "ledger_imported"
 
     Scenario: An unreadable ledger holds the comment pass
@@ -274,8 +274,8 @@ Feature: Reviewer comment triage on own pull requests
       Given a bot posts a review of the whole pull request
       And the review <condition>
       When the poll reads the comments
-      Then the review is marked seen with the skip reason "<reason>"
-      And the event "pr_automated_review_skipped" is emitted
+      Then the review is marked seen
+      And the event "pr_automated_review_skipped" is emitted with the reason "<reason>"
 
       Examples:
         | condition                                               | reason        |

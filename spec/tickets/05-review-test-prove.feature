@@ -39,7 +39,8 @@ Feature: Review, test and prove stages
     Scenario: Loose work is committed before the review
       Given the worktree holds uncommitted changes
       When start_reviewing runs
-      Then the changes are committed with "chore: commit ABC-123 work left uncommitted before review"
+      Then the changes are committed with a subject that describes the diff
+      And the subject falls back to "chore: commit ABC-123 work left uncommitted before review"
       And frshty emits "ticket_review_committed"
 
     Scenario: The review must end with a verdict

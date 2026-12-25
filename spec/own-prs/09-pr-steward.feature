@@ -92,8 +92,8 @@ Feature: PR steward in shadow mode
       And the ticket has ci_passed true
       And the steward fingerprint step raises an error
       When the in_review handler runs
-      Then the event "ticket_pr_steward_failed" is emitted with the reason "observe_error"
-      And the ticket merges
+      Then the merge runs before the steward observes
+      And the event "ticket_pr_steward_failed" is emitted with the reason "observe_error" when the ticket is still in_review
 
   Rule: A steward run only decides and logs
 

@@ -75,7 +75,7 @@ Feature: Defence of a drafted reply
       Examples:
         | file               | setup                         | command                                               |
         | tests/test_a.py    | a Pipfile                     | pipenv run pytest tests/test_a.py::test_empty -x -q   |
-        | tests/test_a.py    | .venv/bin/python              | .venv/bin/python -m pytest tests/test_a.py::test_empty -x -q |
+        | tests/test_a.py    | .venv/bin/python              | <worktree>/.venv/bin/python -m pytest tests/test_a.py::test_empty -x -q |
         | web/a.test.ts      | a vitest script               | npx vitest run web/a.test.ts -t test_empty            |
         | web/a.test.ts      | a jest script                 | npx jest web/a.test.ts -t test_empty                  |
         | web/a.test.ts      | no package.json               | none                                                  |
