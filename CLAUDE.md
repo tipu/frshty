@@ -4,7 +4,7 @@ Plan a browser task before you run the first command. Collapse first, then count
 
 If a tool call inside a subagent returns "requires approval" or any permission denial, return that error to the parent immediately. Do NOT invoke `fewer-permission-prompts` or any other skill to "fix" permissions from inside a subagent — scanning transcripts and rewriting settings is way out of scope and produces large retry-heavy logs.
 
-Release: when a frshty pull request merges to main, run `scripts/deploy_local.sh` from the worktree. It merges origin/main into the shared checkout and reloads every instance container, and it fails when either step does not happen.
+Release: a pull request that the repository owner opens merges into main by itself when its tests pass (`.github/workflows/auto-merge.yml`). Open a draft to hold it back. Each host that runs `scripts/auto_deploy.sh --loop` then deploys main within about a minute. On a host without that loop, run `scripts/deploy_local.sh` from the worktree.
 
 Never write a client, company or person name into this repository: code, tests, docs, examples, fixtures or commit messages. Every time you need such a name, run `python3 scripts/fake_name.py` and use the name it prints. Read real values from the gitignored instance config.
 
