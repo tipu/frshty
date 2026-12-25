@@ -2,7 +2,7 @@
 
 This directory holds the behavior specification of frshty in Gherkin. Each `.feature` file describes one capability. Each scenario describes behavior that the code implements today. The description of each feature ends with a `Source:` line. That line names the files that implement the behavior. `tests/test_spec_features.py` checks the shape of every file and checks that every `Source:` path exists.
 
-The scenarios were written from the code and checked against it by sampling. A sampled review found and corrected 26 scenarios that did not match the code. A later audit checked every scenario against its `Source:` files and corrected 29 more scenarios and one feature description. When a scenario and the code disagree, read the `Source:` files and correct the scenario.
+The scenarios were written from the code and checked against it by sampling. A sampled review found and corrected 27 scenarios that did not match the code. A later audit checked every scenario against its `Source:` files and corrected 29 more scenarios and one feature description. A second full check corrected 2 more scenarios. When a scenario and the code disagree, read the `Source:` files and correct the scenario.
 
 ## Core runtime and operations (`spec/core/`)
 
