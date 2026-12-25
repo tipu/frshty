@@ -126,7 +126,7 @@ Feature: Timesheet proposals, recurring entries, autofill and Jira worklogs
       When the timesheet is built for 2026-12-22
       Then day 2026-12-22 is stored in "timesheet_cache.json"
 
-    Scenario: A full range from the cache makes no Jira call
+    Scenario: A full range from the cache fetches no worklogs, commits or reviews
       Given every day of the range is cached
       When the timesheet is built for the range
       Then Jira worklogs, git commits and pull request reviews are not fetched

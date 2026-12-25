@@ -102,7 +102,7 @@ Feature: Dedup, validation and rewrite of review findings
         | false_positive | 999  | kept because line 999 is not in the context window             |
         | false_positive | 35   | dropped and the event "review_validation_dropped" is logged    |
 
-    Scenario: The context window spans 60 lines on each side
+    Scenario: The context window spans 59 lines before the issue and 60 after
       Given an issue sits at src/app.py line 100
       When the validator reads the code context
       Then the context holds lines 41 to 160 with their numbers

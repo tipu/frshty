@@ -169,7 +169,7 @@ Feature: Runtime boot, configuration and deploy drain
         | problem                                                       | event                     |
         | sets [git] name but no email                                  | git_identity_incomplete   |
         | sets GIT_AUTHOR_NAME in [llm.claude.env]                      | git_identity_env_conflict |
-        | names a repo path that is not a repository                    | git_identity_error        |
+        | names a repo path that does not exist                         | git_identity_error        |
         | has a worktree-local identity that outranks the repo config   | git_identity_unverified   |
 
     Scenario: Two instances claiming one clone with two identities both fail

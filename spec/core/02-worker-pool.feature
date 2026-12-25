@@ -154,7 +154,7 @@ Feature: Worker pool
       And it gets SIGKILL when it still lives after 2 seconds
       And an "orphan_timeout_killed" event is written
 
-    Scenario: A task without a declared timeout uses 1800 seconds for an orphan
+    Scenario: An unregistered task uses 1800 seconds for an orphan
       Given an orphaned job whose task is not registered
       Then its timeout reads as 1800 seconds
 

@@ -135,7 +135,7 @@ Feature: Loop watch and global feed watch
 
     Scenario: Steering an unknown loop
       When the operator runs "python -m services.loopwatch steer nope text"
-      Then the command prints "no loop named 'nope'" and exits 2
+      Then the command prints "no loop named 'nope' in <config path>" to stderr and exits 2
 
   Rule: Poll writes the page and exits non-zero on any failure
 

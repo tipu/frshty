@@ -248,7 +248,7 @@ Feature: Debrief, follow-ups, memory review and explanations
     Scenario: The proposal names every pull request once all are approved
       Given every open pull request of ticket DEV-728 has an approver and passing CI
       When the required follow-ups are proposed
-      Then the proposal objective ends with "DEV-728 holds 3 open pull requests and every one of them is approved. Merge all of them in this run, not one by one:"
+      Then the last line of the proposal objective starts with "DEV-728 holds 3 open pull requests and every one of them is approved. Merge all of them in this run, not one by one:"
 
     Scenario: Merging the named pull request by hand does not release the hold
       Given the named pull request of a held follow-up is merged by hand

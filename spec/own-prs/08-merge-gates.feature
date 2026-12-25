@@ -126,7 +126,7 @@ Feature: Merge gates and CI freshness of ticket pull requests
         | a check of web#2 reports INPROGRESS             |
         | web#2 reports no checks                         |
         | the checks of web#2 cannot be read              |
-        | web#2 is approved only by its author            |
+        | "ceark-traipeax" is the author of web#2         |
         | the state of web#2 cannot be read               |
         | the state of web#2 is "WEIRD"                   |
 

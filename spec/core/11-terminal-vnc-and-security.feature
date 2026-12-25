@@ -139,6 +139,7 @@ Feature: Terminal, VNC viewer and network security
 
     Scenario: The display list holds live X sockets
       Given "/tmp/.X11-unix" holds "X99" with a listening socket and "X98" with no listener
+      And display ":99" accepts a known cookie, shows a window and x11vnc opens it
       When the browser requests "/api/vnc/displays"
       Then the displays are [":99"]
       And x11vnc reports whether the binary is installed

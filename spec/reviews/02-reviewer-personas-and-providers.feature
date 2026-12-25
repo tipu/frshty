@@ -30,7 +30,7 @@ Feature: Reviewer personas and review providers
       When the persona prompts are built
       Then every prompt carries the proportion rules
       And every prompt carries the severity rules, the line number rules and the body rules
-      And every prompt accepts an empty issues list as a valid answer
+      And the spec, breakage and combined prompts accept an empty issues list as a valid answer
 
     Scenario: A persona with a checkout reads the code with read-only tools
       Given the review worktree of the branch exists

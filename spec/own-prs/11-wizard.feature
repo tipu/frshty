@@ -99,7 +99,7 @@ Feature: The /wizard page
       When the client calls GET "/api/wizard/queue"
       Then the action endpoint is "/api/tickets/PROJ-1/pr-comments/10/reply"
       And the action draft_text is "Covered by the retry test."
-      And the comment body and the draft are cut to 200 characters
+      And the comment body and the draft are cut to 600 characters
 
     Scenario: Comments of two pull requests give two cards
       Given the ticket PROJ-1 owes replies on app-repo#42 and app-repo#43

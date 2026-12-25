@@ -234,13 +234,13 @@ Feature: Instance container lifecycle and local deploy
     Scenario Outline: The key is added to the account the instance works as
       Given job.platform is "<platform>"
       When the container boots with a new key
-      Then the key is added through <api> with title "frshty-alpha"
+      Then the key is added through <api> with <field> "frshty-alpha"
       And the registration is "created"
 
       Examples:
-        | platform  | api                                              |
-        | github    | POST /user/keys                                  |
-        | bitbucket | POST /users/<user_account_id>/ssh-keys           |
+        | platform  | api                                              | field |
+        | github    | POST /user/keys                                  | title |
+        | bitbucket | POST /users/<user_account_id>/ssh-keys           | label |
 
     Scenario: A host label is added to the key title
       Given FRSHTY_HOST_LABEL is "desk"
@@ -315,7 +315,7 @@ Feature: Instance container lifecycle and local deploy
     Scenario: Deploy installs the pre-push name guard when the term list exists
       Given "config/name_guard_terms.tsv" exists in the checkout
       When "scripts/deploy_local.sh" runs
-      Then core.hooksPath of the checkout is "scripts/git-hooks"
+      Then core.hooksPath of the checkout is "<checkout>/scripts/git-hooks"
 
     Scenario: Deploy warns when the term list is missing
       Given "config/name_guard_terms.tsv" is missing

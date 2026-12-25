@@ -195,14 +195,16 @@ Feature: Automatic review and fix of new own pull requests
     Scenario: The fix run gets file tools and the keep-green rule
       When the job runs the fix
       Then the worktree is reset to "origin/fix/thing" and cleaned first
-      And the run may use file tools only under the autofix worktree
+      And the run may read, edit and write files only under the autofix worktree
+      And the run may use Grep and Glob
       And the prompt carries the keep-green rule and the commit subject rule
       And the run timeout is 1500 seconds
 
     Scenario: A fix is committed, pushed and recorded
       Given the fix run edits a file
       When the job runs
-      Then one commit lands with the fallback subject "fix: resolve 2 critical/high review finding(s)"
+      Then one commit lands with a subject the model writes from the diff
+      And the subject falls back to "fix: resolve 2 critical/high review finding(s)" when the model gives none
       And the branch is pushed
       And app-repo#42 is recorded with the status "fixed" and the fix commit
       And the event "pr_autofix_fixed" is emitted

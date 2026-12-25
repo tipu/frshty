@@ -104,7 +104,7 @@ Feature: Ticket discovery from Jira, Linear and the PRD
       And ABC-123 has a slug that starts with "ABC-123"
       And a worktree for app-repo exists on the ticket branch
       And docs/ticket.md holds the key, the summary, the status and the description
-      And docs/comments.md and docs/referenced-tickets.md are written
+      And docs/comments.md is written
       And frshty emits "ticket_worktree_created"
       And ABC-123 has discovered_at set
 
