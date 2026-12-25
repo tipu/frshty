@@ -247,6 +247,23 @@ def test_auto_deploy_runs_once_per_commit(checkout, tmp_path):
     assert (checkout / "new.txt").exists()
 
 
+@pytest.mark.parametrize("mine,theirs", [
+    ("local.log", "local.log"), ("logs", "logs/new.txt"), ("local.log/a", "local.log")])
+def test_deploy_refuses_to_overwrite_an_ignored_file(checkout, tmp_path, mine, theirs):
+    (checkout / ".git" / "info" / "exclude").write_text("local.log\nlogs\n")
+    (checkout / mine).parent.mkdir(exist_ok=True)
+    (checkout / mine).write_text("mine")
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+    (other / theirs).parent.mkdir(exist_ok=True)
+    (other / theirs).write_text("theirs")
+    git(other, "add", ".")
+    git(other, "commit", "-qm", "two")
+    git(other, "push", "-q", "origin", "main")
+    assert one_pass(checkout, tmp_path) == (1, 0)
+    assert (checkout / mine).read_text() == "mine"
+
+
 def test_auto_deploy_tries_a_failed_commit_again(checkout, tmp_path):
     assert [one_pass(checkout, tmp_path, code=1) for _ in range(4)] == [(1, 1), (1, 2), (1, 3), (1, 4)]
 

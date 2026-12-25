@@ -19,20 +19,21 @@ if ! git -C "$CHECKOUT" merge-tree --write-tree HEAD "$target" >/dev/null; then
   echo "deploy: origin/main does not merge cleanly into $CHECKOUT; resolve it in a throwaway worktree" >&2
   exit 1
 fi
-clobbered="$(awk -v RS='\0' '
-  FNR == NR { changed[$0] = 1; next }
-  {
-    p = $0
-    while (1) {
-      if (p in changed) { print $0; next }
-      i = match(p, /\/[^\/]*$/)
-      if (!i) break
-      p = substr(p, 1, i - 1)
-    }
-    for (c in changed) if (index(c, $0 "/") == 1) { print $0; next }
-  }' \
-  <(git -C "$CHECKOUT" diff -z --name-only HEAD "$target") \
-  <(git -C "$CHECKOUT" ls-files -z --others --ignored --exclude-standard))"
+clobbered="$(python3 - "$CHECKOUT" "$target" <<'PY'
+import subprocess, sys
+from pathlib import PurePosixPath
+
+def paths(*args):
+    out = subprocess.run(["git", "-C", sys.argv[1], *args], capture_output=True, text=True, check=True).stdout
+    return {PurePosixPath(p) for p in out.split("\0") if p}
+
+changed = paths("diff", "-z", "--name-only", "HEAD", sys.argv[2])
+parents = {parent for path in changed for parent in path.parents}
+for path in sorted(paths("ls-files", "-z", "--others", "--ignored", "--exclude-standard")):
+    if path in parents or path in changed or changed & set(path.parents):
+        print(path)
+PY
+)"
 if [ -n "$clobbered" ]; then
   echo "deploy: origin/main would overwrite untracked files in $CHECKOUT:" >&2
   echo "$clobbered" >&2
