@@ -240,7 +240,7 @@ Feature: CI watch and CI fix on own pull requests
     Scenario: A spent ticket budget reports the cap on a failed attempt
       Given app-repo#42 belongs to the ticket PROJ-1
       And app-repo#42 has spent 2 of 2 CI fix attempts
-      And the triage result is "fix_failed"
+      And the triage result is "haiku_empty"
       When the poll watches CI
       Then the event "pr_checks_failed" is emitted once
 
