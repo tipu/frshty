@@ -219,5 +219,5 @@ Feature: Slack conversation index and task proposals
 
     Scenario: The settle window wakes the scan
       Given a Slack message lands in the capture
-      When the settle window of 5 minutes passes
+      When the settle window of 5 minutes and a margin of 5 seconds passes
       Then a slack_tick event enqueues the conversation scan for the instance
