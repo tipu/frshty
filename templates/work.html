@@ -113,15 +113,15 @@
     <div class="ln-small ln-muted">Suggestions only. frshty deletes nothing from this list. Scanned {{ d.scanned_at }}.</div>
   </details>
 
-  <details class="ln-banner wdisk wauth" :class="{ 'ln-banner-warn': a.broken }" :open="a.broken > 0" v-for="a in authShown" :key="'auth-' + a.peer">
+  <details class="ln-banner wdisk wauth" :class="{ 'ln-banner-warn': a.broken }" v-for="a in authShown" :key="'auth-' + a.peer">
     <summary>
       <span class="ln-banner-icon" v-if="a.broken">⚠</span>
       <b>Sign-ins on {{ hostName(a.peer) }}:</b>
-      <span v-if="a.broken">{{ a.broken }} of {{ a.rows.length }} broken.</span>
-      <span v-else>all {{ a.rows.length }} work.</span>
+      <span v-if="a.broken">&nbsp;{{ a.brokenNames }} broken. Open this line for the fix.</span>
+      <span v-else>&nbsp;all {{ a.rows.length }} work.</span>
     </summary>
     <table class="wdisk-list">
-      <tr v-for="r in a.rows" :key="r.instance_key + '/' + r.integration">
+      <tr v-for="r in a.shown" :key="r.instance_key + '/' + r.integration">
         <td><b>{{ r.label }}</b> <span class="ln-muted">{{ r.instance_key }}</span></td>
         <td :style="r.state === 'broken' ? 'color:var(--ln-red)' : 'color:var(--ln-green)'">{{ r.state === 'broken' ? 'broken since ' + r.broken_since : 'ok' }}</td>
         <td class="ln-mono">{{ r.state === 'broken' ? r.last_error : 'last ok ' + (r.last_ok_at || '') }}</td>
@@ -409,7 +409,10 @@ frshtyApp({
       if (this.view !== "board") return [];
       return this.hosts().map(h => this.authReports[h])
         .filter(a => a && a.rows.length)
-        .map(a => Object.assign({}, a, { broken: a.rows.filter(r => r.state === "broken").length }))
+        .map(a => {
+          const broken = a.rows.filter(r => r.state === "broken");
+          return Object.assign({}, a, { broken: broken.length, brokenNames: broken.map(r => r.label).join(", "), shown: this.showHealth ? a.rows : broken });
+        })
         .filter(a => a.broken || this.showHealth);
     },
     filterShown() {
