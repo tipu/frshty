@@ -117,8 +117,8 @@
     <summary>
       <span class="ln-banner-icon" v-if="a.broken">⚠</span>
       <b>Sign-ins on {{ hostName(a.peer) }}:</b>
-      <span v-if="a.broken"> {{ a.brokenNames }} broken. Open this line for the fix.</span>
-      <span v-else> all {{ a.rows.length }} work.</span>
+      <span v-if="a.broken">&nbsp;{{ a.brokenNames }} broken. Open this line for the fix.</span>
+      <span v-else>&nbsp;all {{ a.rows.length }} work.</span>
     </summary>
     <table class="wdisk-list">
       <tr v-for="r in a.shown" :key="r.instance_key + '/' + r.integration">
