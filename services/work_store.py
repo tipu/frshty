@@ -3175,6 +3175,12 @@ def grouped_items(now: datetime | None = None, q: str = "",
     returns the archived tasks. Without them a completed task becomes
     unfindable the moment it is archived.
 
+    A search leaves out a proposal that was declined or withdrawn before any
+    agent read it, on the board and in the archive. No work was done on it, so
+    it only buries the tasks that ran. The archive still lists it when no
+    search text is set. A proposal the operator approved and then canceled is
+    a task that was started, so a search returns it.
+
     `projects` filters on the projects a launch recorded in the item
     contexts. A task matches when it carries any one of them, so picking two
     projects widens the board rather than narrowing it to their overlap.
@@ -3216,6 +3222,9 @@ def grouped_items(now: datetime | None = None, q: str = "",
     groups: dict[str, list[dict]] = {g: [] for g in GROUPS}
     for row in rows:
         if q and q not in (row["objective"] or "").lower():
+            continue
+        if q and row["scope"] == "proposal" and row["state"] == CANCELED_STATE \
+                and row["stop_reason"] != CANCELED_REASON:
             continue
         if wanted_projects and wanted_projects.isdisjoint(
                 label.strip().lower() for label in (row["contexts"] or "").split(",")):

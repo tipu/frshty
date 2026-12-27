@@ -88,6 +88,31 @@ def test_a_declined_proposal_is_archived_as_canceled_not_as_done():
     assert [row["id"] for row in board["done"]] == [finished]
 
 
+@pytest.mark.parametrize("archived", [False, True])
+def test_a_search_leaves_out_a_declined_or_withdrawn_proposal(archived):
+    source = work_store.create_item("a source task")
+    declined = _proposal("Move the billing board.")
+    work_store.apply_action(declined, "decline")
+    withdrawn = _proposal("Rename the billing board.", source_item_id=source)
+    assert work_store.supersede_proposals(source, [withdrawn]) == [withdrawn]
+    canceled = work_store.create_item("Merge the billing board.")
+    work_store.apply_action(canceled, "cancel")
+    started = _proposal("Split the billing board.")
+    db.execute("UPDATE work_items SET state = 'agent_working' WHERE id = ?", (started,))
+    work_store.apply_action(started, "cancel")
+
+    found = work_store.grouped_items(q="billing", archived=archived)
+    assert {row["id"] for rows in found.values() for row in rows} == {canceled, started}
+    archive = work_store.grouped_items(archived=True)[work_store.CANCELED_STATE]
+    assert {row["id"] for row in archive} == {declined, withdrawn, canceled, started}
+
+
+def test_a_search_still_finds_an_open_proposal():
+    item_id = _proposal("Move the billing board.")
+    found = work_store.grouped_items(q="billing")
+    assert [row["id"] for row in found["proposed"]] == [item_id]
+
+
 def test_the_migration_files_an_old_declined_proposal_as_canceled(tmp_path):
     """Every proposal declined before this change is still filed as done."""
     migration = (pathlib.Path(__file__).resolve().parents[2]
