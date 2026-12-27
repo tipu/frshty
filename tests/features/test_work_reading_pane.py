@@ -51,8 +51,9 @@ file(1, "", pane); out.empty = [vm.openKey, location.href];
 vm.authReports = { "": { rows: [{ state: "ok" }] } }; vm.diskReports = { "": { high: false, suggestions: [{}] } };
 out.healthy = [vm.authShown.length, vm.diskShown.length];
 vm.showHealth = true; out.healthyAsked = [vm.authShown.length, vm.diskShown.length]; vm.showHealth = false;
-vm.authReports = { "": { rows: [{ state: "broken" }] } }; vm.diskReports = { "": { high: true, suggestions: [] } };
+vm.authReports = { "": { rows: [{ state: "ok" }, { state: "broken" }] } }; vm.diskReports = { "": { high: true, suggestions: [] } };
 out.broken = [vm.authShown.length, vm.diskShown.length];
+out.brokenRows = [vm.authShown[0].broken, vm.authShown[0].shown.map(r => r.state)];
 const early = board();
 early.refresh = options.methods.refresh.bind(early); early._refreshSeq = 0; early.syncIntake = () => {};
 early.fetchSource = async peer => ({ peer, error: "", data: { groups: { needs_ack: [{ id: 5 }, { id: 6 }] } } });
@@ -139,6 +140,9 @@ class TestHealthReports:
 
     def test_a_problem_always_shows(self, board):
         assert board["broken"] == [1, 1]
+
+    def test_an_alert_lists_only_the_broken_sign_ins(self, board):
+        assert board["brokenRows"] == [1, ["broken"]]
 
 
 class TestHome:
