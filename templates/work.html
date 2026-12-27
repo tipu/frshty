@@ -207,7 +207,7 @@
             <span class="ln-tag" v-for="p in projectsOf(it)" :key="p">{{ p }}</span>
             <span class="ln-right">
               <template v-if="g === 'proposed'">
-                <button class="ln-btn ln-btn-sm ln-btn-primary" :disabled="approveBusy[rowKey(it)]"
+                <button class="ln-btn ln-btn-sm ln-btn-primary" v-if="openKey !== rowKey(it)" :disabled="approveBusy[rowKey(it)]"
                         title="start an agent on this proposal" @click="approve(it)">Approve &amp; launch</button>
                 <button class="ln-btn ln-btn-sm ln-btn-ghost"
                         title="frshty was wrong; file it without running it" @click="act(it, 'decline')">Decline</button>
@@ -393,7 +393,7 @@ frshtyApp({
       showCanceled: localStorage.getItem("archiveShowCanceled") === "1",
       showSnoozed: localStorage.getItem("workShowSnoozed") === "1",
       filterOpen: false, showHealth: false, rowMore: {},
-      openTask: null,
+      openTask: null, loaded: false, filedEarly: null,
       donePage: 1, donePages: 1, counts: {},
       groupOrder: ["needs_you", "needs_ack", "proposed", "failed_stale", "agent_working", "waiting_external", "canceled", "done"],
       labels: { proposed: "Proposed — needs your approval", needs_ack: "Needs acknowledgement", needs_you: "Needs you", agent_working: "Agent working", waiting_external: "Waiting external", failed_stale: "Failed or stale", canceled: "Canceled", done: "Completed" },
@@ -420,7 +420,7 @@ frshtyApp({
       return snoozed ? "Filter · " + snoozed + " snoozed" : "Filter";
     },
     composeShown() {
-      return this.composeOpen || !!this.intakeText || this.intakeContexts.length > 0;
+      return this.composeOpen || !this.targetMeta.personalLoaded || !!this.intakeText || this.intakeContexts.length > 0;
     },
     openKey() {
       return this.openTask ? this.rowKey(this.openTask) : "";
@@ -694,6 +694,7 @@ frshtyApp({
     },
     advancePane(it) {
       if (this.openKey !== this.rowKey(it)) return;
+      if (!this.loaded) { this.filedEarly = it; return; }
       const queue = this.queueRows();
       const at = queue.findIndex(x => this.rowKey(x) === this.openKey);
       const next = queue[at + 1] || (at > 0 ? queue[at - 1] : null);
@@ -923,6 +924,13 @@ frshtyApp({
       this.counts = counts;
       this.donePages = donePages;
       this.donePage = Math.min(wantPage, donePages);
+      this.loaded = true;
+      if (this.filedEarly) {
+        const filed = this.filedEarly;
+        this.filedEarly = null;
+        this.advancePane(filed);
+        this.dropRow(filed);
+      }
       this.syncIntake();
       const known = new Set(this.filterProjects);
       const kept = this.projectFilter.filter(k => known.has(k));

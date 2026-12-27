@@ -1,4 +1,6 @@
 (function () {
+    if (new URLSearchParams(window.location.search).get('embed') === '1') return;
+
     function mountInstancePicker() {
         fetch('/api/gateway/instances').then(r => r.ok ? r.json() : null).then(d => {
             if (!d || !Array.isArray(d.instances) || !d.instances.length) return;

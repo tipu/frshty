@@ -31,6 +31,7 @@ function board() {
 const out = {};
 const vm = board();
 out.order = vm.groupOrder;
+vm.loaded = true;
 vm.groups = Object.assign(vm.groups, { needs_you: [{ id: 1, peer: "" }], needs_ack: [{ id: 2, peer: "" }, { id: 2, peer: "labsite" }],
                                        agent_working: [{ id: 9, peer: "" }] });
 const click = (it, extra) => { let stopped = false; vm.onTitle(Object.assign({ button: 0, preventDefault() { stopped = true; } }, extra), it); return stopped; };
@@ -53,7 +54,17 @@ out.healthy = [vm.authShown.length, vm.diskShown.length];
 vm.showHealth = true; out.healthyAsked = [vm.authShown.length, vm.diskShown.length]; vm.showHealth = false;
 vm.authReports = { "": { rows: [{ state: "broken" }] } }; vm.diskReports = { "": { high: true, suggestions: [] } };
 out.broken = [vm.authShown.length, vm.diskShown.length];
+const early = board();
+early.refresh = options.methods.refresh.bind(early); early._refreshSeq = 0; early.syncIntake = () => {};
+early.fetchSource = async peer => ({ peer, error: "", data: { groups: { needs_ack: [{ id: 5 }, { id: 6 }] } } });
+early.openPane({ id: 5, peer: "" });
+early.advancePane({ id: 5, peer: "" });
+out.earlyBefore = early.openKey;
+early.refresh().then(() => {
+out.earlyAfter = [early.openKey, early.groups.needs_ack.map(x => x.id)];
+out.composerWithoutHost = [early.targetMeta.personalLoaded, early.composeShown];
 console.log(JSON.stringify(out));
+});
 """
 
 
@@ -98,6 +109,14 @@ class TestReadingPane:
     def test_the_last_row_goes_back_and_an_empty_queue_closes_the_pane(self, board):
         assert board["previous"] == "local#1"
         assert board["empty"] == ["", "http://board.test/tasks"]
+
+
+    def test_filing_before_the_board_loads_advances_after_the_load(self, board):
+        assert board["earlyBefore"] == "local#5"
+        assert board["earlyAfter"] == ["local#6", [6]]
+
+    def test_the_project_choices_show_when_the_default_host_is_down(self, board):
+        assert board["composerWithoutHost"] == [False, True]
 
 
 class TestHealthReports:

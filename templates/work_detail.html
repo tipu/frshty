@@ -119,6 +119,11 @@ body.discuss-open { padding-right: 50vw; }
               :value="proposalText ?? item.objective" @input="proposalText = $event.target.value"
               title="edit the objective before you approve it; the agent starts on this text"></textarea>
     <div class="flex flex-wrap gap-2 items-center">
+      <label class="text-xs text-gray-400" v-if="agents.length > 1" title="which agent CLI runs this proposal">agent
+        <select class="wsel ml-1" v-model="approveAgent">
+          <option v-for="a in agents" :key="a" :value="a">{{ a }}</option>
+        </select>
+      </label>
       <span class="text-xs px-3 py-1 rounded cursor-pointer" style="background:#3730a3;color:#c7d2fe"
             @click="approve()">approve and launch</span>
       <span class="text-xs px-3 py-1 rounded cursor-pointer" style="background:#3f1d1d;color:#fca5a5"
@@ -409,7 +414,7 @@ const app = frshtyApp({
                     sourceItem: null, followupChildren: [], worktree: null, tickets: [],
                     session: null,
                     fupText: "", fupCtx: [], fupSlack: false, fupError: "", fupBusy: false,
-                    fupAgent: "claude", agents: ["claude"], runs: [],
+                    fupAgent: "claude", approveAgent: localStorage.getItem("workAgent") || "claude", agents: ["claude"], runs: [],
                     projects: [], slackAvailable: false,
                     tagText: "", tagError: "", tagBusy: false,
                     debriefBusy: false, debriefError: "", actError: "", approveBusy: false, proposalText: null, continueBusy: false, linkmap: null,
@@ -643,6 +648,7 @@ const app = frshtyApp({
         this.projects = d.projects || []; this.slackAvailable = !!d.slack_available;
         this.runs = d.runs || [];
         this.agents = d.agents && d.agents.length ? d.agents : ["claude"];
+        if (!this.agents.includes(this.approveAgent)) this.approveAgent = this.agents[0];
         const known = new Set(this.projects.map(p => p.key));
         const parent = (this.item.contexts || "").split(",").filter(Boolean);
         if (!this._fupSeeded) {
@@ -740,7 +746,7 @@ const app = frshtyApp({
       try {
         const r = await fetch(this.api(`/api/work/items/${this.item.id}/approve`), {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ objective: this.proposalText ?? this.item.objective }),
+          body: JSON.stringify({ agent: this.approveAgent, objective: this.proposalText ?? this.item.objective }),
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) this.actError = d.error || ("approve failed HTTP " + r.status);
