@@ -1,7 +1,7 @@
 Feature: Timezone, the dashboard, the global feed and the config editor
   Stored timestamps are always UTC. FRSHTY_TIMEZONE decides which calendar day is "today" and when local schedules fire.
   Pages render every timestamp in the zone of the reader through one time helper.
-  The dashboard at / shows the live event feed of one instance. /global merges the feeds of every instance.
+  The dashboard at /feed shows the live event feed of one instance. /global merges the feeds of every instance.
   /config edits the raw TOML file of the instance.
   Source: core/tz.py, core/runtime.py, core/scheduler.py, core/tasks/autonomy.py, features/timesheet.py, features/billing.py, manager/staleness.py, web/pages.py, web/observability.py, tests/test_tz.py, tests/test_client_timezone.py
 
@@ -29,6 +29,18 @@ Feature: Timezone, the dashboard, the global feed and the config editor
       Given FRSHTY_TIMEZONE is "Asia/Karachi"
       When the app asks for the local time
       Then the time carries the zone "Asia/Karachi"
+
+  Rule: The root page depends on the tickets feature
+
+    Scenario Outline: The root page
+      Given the feature "tickets" is <tickets>
+      When the operator opens "/"
+      Then the browser shows <page>
+
+      Examples:
+        | tickets | page                    |
+        | on      | the event feed          |
+        | off     | "/tasks"                |
 
   Rule: Each feature reads its day from a stated clock
 

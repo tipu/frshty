@@ -68,6 +68,7 @@ body { display: block; }
   position: sticky;
   top: 0;
   height: 100vh;
+  overflow-y: auto;
 }
 .ln-brand {
   display: flex; align-items: center; gap: 10px;
@@ -83,19 +84,6 @@ body { display: block; }
 .ln-brand-title { font-weight: 600; font-size: 13.5px; }
 .ln-brand-sub { font-size: 11px; color: var(--ln-text-3); }
 .ln-brand-switch { background: none; border: none; color: var(--ln-text-3); cursor: pointer; margin-left: auto; padding: 4px 6px; }
-
-.ln-cmdk {
-  display: flex; align-items: center; gap: 6px;
-  padding: 6px 10px;
-  background: var(--ln-surface);
-  border: 1px solid var(--ln-border);
-  border-radius: 6px;
-  font-size: 12px;
-  color: var(--ln-text-3);
-  cursor: pointer;
-}
-.ln-cmdk:hover { background: var(--ln-surface-2); }
-.ln-cmdk span { flex: 1; }
 
 .ln-nav-section { display: flex; flex-direction: column; gap: 1px; }
 .ln-nav-title {
@@ -116,6 +104,9 @@ body { display: block; }
 .ln-navitem.on .ln-nav-icon { color: var(--ln-accent-2); }
 .ln-nav-count { margin-left: auto; font-size: 10.5px; background: var(--ln-surface-2); color: var(--ln-text-3); padding: 0 6px; border-radius: 99px; }
 .ln-navitem.on .ln-nav-count { background: var(--ln-accent); color: white; }
+
+.ln-nav-more summary { cursor: pointer; }
+.ln-nav-more summary:hover { color: var(--ln-text-2); }
 
 .ln-rail-foot { margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 8px; border-top: 1px solid var(--ln-border); padding-top: 14px; }
 .ln-avatar {
@@ -350,11 +341,19 @@ select option, select optgroup { background-color: #0b0c10; color: #e7e8ec; }
 .ln-chipsel.crit.on { border-color: var(--ln-gold); color: var(--ln-gold); }
 .ln-hint { font-size: 11.5px; color: var(--ln-text-4); }
 .ln-board { display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 20px; align-items: start; }
+.ln-board.reading { grid-template-columns: minmax(340px, 2fr) minmax(0, 3fr); }
+.ln-pane { position: sticky; top: calc(var(--ln-topbar-h) + 12px); height: calc(100vh - var(--ln-topbar-h) - 24px); display: flex; flex-direction: column; background: var(--ln-bg); border: 1px solid var(--ln-border-hi); border-radius: 8px; overflow: hidden; }
+.ln-pane-bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--ln-border); font-size: 12px; color: var(--ln-text-3); }
+.ln-pane iframe { flex: 1; min-height: 0; width: 100%; border: 0; }
+.ln-root-bare { display: block; }
+.ln-root-bare .ln-page { padding: 16px 20px 40px; }
 .ln-group + .ln-group { margin-top: 20px; }
 .ln-group-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ln-text-3); }
 .ln-task { position: relative; background: var(--ln-surface); border: 1px solid var(--ln-border); border-radius: 8px; padding: 11px 14px 10px 16px; overflow: hidden; }
 .ln-task + .ln-task { margin-top: 7px; }
 .ln-task::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--ln-state, var(--ln-blue)); }
+.ln-task { scroll-margin: calc(var(--ln-topbar-h) + 12px) 0 12px; }
+.ln-task.open { background: var(--ln-surface-2); border-color: var(--ln-accent); }
 .ln-task:hover { border-color: var(--ln-border-hi); }
 .ln-task.needs_ack { --ln-state: var(--ln-green); }
 .ln-task.needs_you { --ln-state: var(--ln-amber); }
@@ -367,6 +366,7 @@ select option, select optgroup { background-color: #0b0c10; color: #e7e8ec; }
 .ln-task.critical:hover { border-color: var(--ln-gold); }
 .ln-task-top { display: flex; gap: 14px; justify-content: space-between; align-items: flex-start; }
 .ln-task-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13.5px; font-weight: 500; color: var(--ln-text); text-decoration: none; }
+.ln-task.proposed .ln-task-title { -webkit-line-clamp: 6; }
 a.ln-task-title:hover { text-decoration: underline; }
 .ln-task-id { font-family: var(--ln-mono); font-size: 11px; color: var(--ln-text-4); white-space: nowrap; }
 .ln-task-note { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 4px; font-size: 12.5px; color: var(--ln-text-3); }

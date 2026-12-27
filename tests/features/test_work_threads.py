@@ -324,9 +324,6 @@ class TestRoutes:
     def test_an_unknown_redesign_answers_404(self):
         assert _client().get("/tasks/design/4").status_code == 404
 
-    def test_the_classic_board_links_to_the_redesigns(self):
-        assert 'href="/tasks/design/1"' in _client().get("/tasks").text
-
     def test_work_routes_redirect_to_tasks(self):
         client = _client(follow_redirects=False)
         assert client.get("/work").headers["location"] == "/tasks"

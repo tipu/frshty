@@ -58,7 +58,7 @@ frshty runs that loop. It keeps the state, starts each step, and asks for you on
 |---|---|
 | `/today` | The day in priority order, one action per row |
 | `/work` | Global outcome board across every project |
-| `/` | Live event feed, attention items, status cards |
+| `/feed` | Live event feed, attention items, status cards. `/` shows this page when `tickets` is on and opens `/tasks` when it is off |
 | `/reviews` | PR review queue, verdicts, queued comments |
 | `/reviews/{repo}/{pr}` | Diff, inline comments, per-comment discussion, slide walkthrough |
 | `/tickets` | Board of every ticket stage |
