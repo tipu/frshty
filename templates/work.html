@@ -393,7 +393,7 @@ frshtyApp({
       showCanceled: localStorage.getItem("archiveShowCanceled") === "1",
       showSnoozed: localStorage.getItem("workShowSnoozed") === "1",
       filterOpen: false, showHealth: false, rowMore: {},
-      openTask: null, loaded: false, filedEarly: null,
+      openTask: null, loaded: false,
       donePage: 1, donePages: 1, counts: {},
       groupOrder: ["needs_you", "needs_ack", "proposed", "failed_stale", "agent_working", "waiting_external", "canceled", "done"],
       labels: { proposed: "Proposed — needs your approval", needs_ack: "Needs acknowledgement", needs_you: "Needs you", agent_working: "Agent working", waiting_external: "Waiting external", failed_stale: "Failed or stale", canceled: "Canceled", done: "Completed" },
@@ -694,7 +694,6 @@ frshtyApp({
     },
     advancePane(it) {
       if (this.openKey !== this.rowKey(it)) return;
-      if (!this.loaded) { this.filedEarly = it; return; }
       const queue = this.queueRows();
       const at = queue.findIndex(x => this.rowKey(x) === this.openKey);
       const next = queue[at + 1] || (at > 0 ? queue[at - 1] : null);
@@ -924,12 +923,9 @@ frshtyApp({
       this.counts = counts;
       this.donePages = donePages;
       this.donePage = Math.min(wantPage, donePages);
-      this.loaded = true;
-      if (this.filedEarly) {
-        const filed = this.filedEarly;
-        this.filedEarly = null;
-        this.advancePane(filed);
-        this.dropRow(filed);
+      if (!this.loaded) {
+        this.loaded = true;
+        this.restorePane();
       }
       this.syncIntake();
       const known = new Set(this.filterProjects);
@@ -1155,7 +1151,6 @@ frshtyApp({
     this._fupBoxes = {};
     const b = document.getElementById("boot-error");
     if (b) b.remove();
-    this.restorePane();
     window.addEventListener("message", e => this.onPaneMessage(e));
     Promise.all([this.loadConfig(), this.loadPeers()]).then(() => {
       this.loadLinkmap(); this.refresh(); this.loadThreads(); this.loadTodos(); this.loadFavorites(); this.loadDisk(); this.loadAuth();

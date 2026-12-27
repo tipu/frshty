@@ -119,7 +119,7 @@ body.discuss-open { padding-right: 50vw; }
               :value="proposalText ?? item.objective" @input="proposalText = $event.target.value"
               title="edit the objective before you approve it; the agent starts on this text"></textarea>
     <div class="flex flex-wrap gap-2 items-center">
-      <label class="text-xs text-gray-400" v-if="agents.length > 1" title="which agent CLI runs this proposal">agent
+      <label class="text-xs text-gray-400" v-if="agents.length > 1 && !sourceItem" title="which agent CLI runs this proposal">agent
         <select class="wsel ml-1" v-model="approveAgent">
           <option v-for="a in agents" :key="a" :value="a">{{ a }}</option>
         </select>
@@ -414,7 +414,7 @@ const app = frshtyApp({
                     sourceItem: null, followupChildren: [], worktree: null, tickets: [],
                     session: null,
                     fupText: "", fupCtx: [], fupSlack: false, fupError: "", fupBusy: false,
-                    fupAgent: "claude", approveAgent: localStorage.getItem("workAgent") || "claude", agents: ["claude"], runs: [],
+                    fupAgent: "claude", approveAgent: "claude", agents: ["claude"], runs: [],
                     projects: [], slackAvailable: false,
                     tagText: "", tagError: "", tagBusy: false,
                     debriefBusy: false, debriefError: "", actError: "", approveBusy: false, proposalText: null, continueBusy: false, linkmap: null,
