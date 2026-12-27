@@ -3,7 +3,7 @@ Feature: Work board groups and views
   Each work item is an outcome, not a ticket.
   The board sorts every work item into one group by its state.
   The operator searches the board, filters it by project, pages the done group and opens the archive view.
-  Source: services/work_store.py, web/work.py, templates/work.html, templates/work_detail.html, migrations/014_work_layer.sql, migrations/015_work_autonomy.sql, migrations/041_work_critical.sql, migrations/043_drop_work_tags.sql, migrations/054_work_board_snooze.sql, tests/features/test_work_layer.py, tests/features/test_work_critical.py, tests/features/test_work_project_filter.py, tests/features/test_work_todo.py
+  Source: services/work_store.py, web/work.py, templates/work.html, templates/work_detail.html, migrations/014_work_layer.sql, migrations/015_work_autonomy.sql, migrations/041_work_critical.sql, migrations/043_drop_work_tags.sql, migrations/054_work_board_snooze.sql, tests/features/test_work_layer.py, tests/features/test_work_critical.py, tests/features/test_work_project_filter.py, tests/features/test_work_reading_pane.py, tests/features/test_work_todo.py
 
   Background:
     Given the work board runs on the board instance
@@ -55,6 +55,35 @@ Feature: Work board groups and views
       Given a work item in state "needs_ack"
       When the board groups the work items
       Then the work item is in the "needs_ack" group
+
+  Rule: The board page puts the work that waits on the operator first
+
+    Scenario: The page orders the groups by what the operator has to do
+      When the operator opens "/tasks"
+      Then the groups appear in the order "needs_you", "needs_ack", "proposed", "failed_stale", "agent_working", "waiting_external", "canceled" and "done"
+
+    Scenario: A task opens beside the list in a wide window
+      Given the window is at least 1100 pixels wide
+      When the operator clicks the title of a task
+      Then the task opens in the reading pane
+      And the list stays on the page
+
+    Scenario: A narrow window opens the task page
+      Given the window is less than 1100 pixels wide
+      When the operator clicks the title of a task
+      Then the browser goes to "/tasks/{id}"
+
+    Scenario: Filing the open task opens the next one that waits on the operator
+      Given the reading pane shows a task in the "needs_ack" group
+      When the operator acknowledges the task
+      Then the reading pane shows the next task of the groups "needs_you", "needs_ack" and "proposed"
+      And the reading pane closes when no such task is left
+
+    Scenario: A healthy disk or sign-in report stays hidden
+      Given every sign-in works and no disk is high
+      When the operator opens "/tasks"
+      Then no disk report and no sign-in report shows
+      And the Filter panel offers a box that shows them
 
   Rule: The board keeps closed work items until the operator archives them
 

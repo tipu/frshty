@@ -56,7 +56,7 @@ body.discuss-open { padding-right: 50vw; }
 <body>
 <div id="work-fatal" hidden class="max-w-[1600px] mx-auto px-6 pt-6 text-sm text-red-400"></div>
 <div id="app" v-cloak>
-<frshty-shell :features="features" :instance="instanceName" :crumbs="crumbs" :counts="railCounts">
+<frshty-shell :features="features" :instance="instanceName" :crumbs="crumbs" :counts="railCounts" :bare="embed">
   <template #actions>
     <div class="ln-segment">
       <a class="ln-seg-btn on" href="/tasks">Board</a>
@@ -66,7 +66,7 @@ body.discuss-open { padding-right: 50vw; }
   </template>
   <div>
 <div v-if="item">
-  <div class="text-xs text-gray-500 mb-2"><a href="/tasks" class="underline">← tasks</a></div>
+  <div class="text-xs text-gray-500 mb-2" v-if="!embed"><a href="/tasks" class="underline">← tasks</a></div>
   <h1 class="text-lg font-bold">{{ item.objective }}</h1>
   <div class="mt-1" v-if="thread">
     <a class="ln-pill ln-pill-violet ln-thread-pill" style="text-decoration:none"
@@ -119,6 +119,11 @@ body.discuss-open { padding-right: 50vw; }
               :value="proposalText ?? item.objective" @input="proposalText = $event.target.value"
               title="edit the objective before you approve it; the agent starts on this text"></textarea>
     <div class="flex flex-wrap gap-2 items-center">
+      <label class="text-xs text-gray-400" v-if="agents.length > 1 && !sourceItem" title="which agent CLI runs this proposal">agent
+        <select class="wsel ml-1" v-model="approveAgent">
+          <option v-for="a in agents" :key="a" :value="a">{{ a }}</option>
+        </select>
+      </label>
       <span class="text-xs px-3 py-1 rounded cursor-pointer" style="background:#3730a3;color:#c7d2fe"
             @click="approve()">approve and launch</span>
       <span class="text-xs px-3 py-1 rounded cursor-pointer" style="background:#3f1d1d;color:#fca5a5"
@@ -185,26 +190,6 @@ body.discuss-open { padding-right: 50vw; }
     </form>
     <div class="text-xs text-red-400 mt-1" v-if="replyError">{{ replyError }}</div>
   </div>
-  <div class="sec" v-if="provider === 'claude'">
-    <h2 class="text-sm font-bold uppercase text-gray-400 mb-1">Side question</h2>
-    <div class="text-xs text-gray-600 mb-2">Ask reads the session without interrupting it: the question is typed as /btw, it never enters the conversation, and the answer comes from a fork with no tools. Correct sends the text into the conversation itself, so the working agent reads it and acts on it. Use Correct for anything the agent has to change.</div>
-    <form @submit.prevent="askBtw">
-      <input class="wintake" style="width:100%; background:#101018; border:1px solid #2a2a35; border-radius:8px; padding:10px 14px; color:#e0e0e0"
-             ref="correctBox" v-model="btwText" :disabled="btwBusy"
-             :placeholder="btwBusy ? 'waiting for the answer…' : 'Ask the session a quick question…'" />
-      <div class="mt-2 flex gap-2">
-        <span class="text-xs px-3 py-1 rounded cursor-pointer" style="background:#1e293b;color:#93c5fd"
-              @click="askBtw">ask (no interrupt)</span>
-        <span class="text-xs px-3 py-1 rounded cursor-pointer" style="background:#3b2f14;color:#fbbf24"
-              @click="correct">correct (into the conversation)</span>
-      </div>
-    </form>
-    <div class="text-xs text-red-400 mt-1" v-if="btwError">{{ btwError }}</div>
-    <details v-for="x in btwLog" :key="x.id" class="btw-ask mt-2">
-      <summary><span class="tl-ts" :title="ts(x.at)">{{ rel(x.at) }}</span> <span class="btw-q">❯ {{ x.question }}</span></summary>
-      <div class="tl-text" v-html="lk(x.answer)"></div>
-    </details>
-  </div>
   <div class="sec" v-if="item.summary || finished">
     <h2 class="text-sm font-bold uppercase text-gray-400 mb-1">Summary</h2>
     <div class="text-sm" style="white-space:pre-wrap" v-if="item.summary" v-html="lk(item.summary)"></div>
@@ -215,6 +200,14 @@ body.discuss-open { padding-right: 50vw; }
       <a :href="taskHref(item.id, '/summary')" target="_blank" class="text-xs text-blue-400 underline">open summary page</a>
       <span class="text-xs text-blue-400 underline ml-3 cursor-pointer" @click="debrief">{{ debriefBusy ? "debriefing…" : "regenerate" }}</span>
       <span class="text-xs text-red-400 ml-3" v-if="debriefError">{{ debriefError }}</span>
+    </div>
+  </div>
+  <div class="sec" v-if="artifacts.length">
+    <h2 class="text-sm font-bold uppercase text-gray-400 mb-1">Artifacts</h2>
+    <div v-for="a in artifacts" class="art">
+      <a :href="viewerUrl(a)" target="_blank" class="underline">{{ a.path }}</a> <span class="text-gray-500">— {{ a.note }}</span>
+      <img v-if="isImg(a.path)" :src="artifactUrl(a)" :alt="a.note || a.path"
+           @error="$event.target.style.display='none'">
     </div>
   </div>
   <div class="sec" v-if="followups.length">
@@ -230,7 +223,7 @@ body.discuss-open { padding-right: 50vw; }
                 style="width:100%;background:#0b0b10;border:1px solid #2a2a35;border-radius:6px;color:#e0e0e0;padding:6px 10px;margin-top:6px"></textarea>
       <paste-tray v-if="f.status === 'draft' && fuTray[f.id]" :tray="fuTray[f.id]"></paste-tray>
       <div class="text-xs mt-1" style="color:#fbbf24" v-if="f.status === 'draft' && f.kind === 'work_item' && $questionWarning(fuText[f.id])">{{ $questionWarning(fuText[f.id]) }}</div>
-      <div v-else class="text-sm mt-1" style="white-space:pre-wrap" v-html="lk(f.draft)"></div>
+      <div v-if="f.status !== 'draft'" class="text-sm mt-1" style="white-space:pre-wrap" v-html="lk(f.draft)"></div>
       <div class="mt-2 flex flex-wrap gap-3 text-xs text-gray-400 items-center"
            v-if="f.status === 'draft' && f.kind === 'work_item'">
         <label class="cursor-pointer" title="which agent CLI runs the follow-up">
@@ -295,20 +288,32 @@ body.discuss-open { padding-right: 50vw; }
       <span class="text-xs text-red-400 ml-3" v-if="fupError">{{ fupError }}</span>
     </div>
   </div>
+  <div class="sec" v-if="provider === 'claude'">
+    <h2 class="text-sm font-bold uppercase text-gray-400 mb-1">Side question</h2>
+    <div class="text-xs text-gray-600 mb-2">Ask reads the session without interrupting it: the question is typed as /btw, it never enters the conversation, and the answer comes from a fork with no tools. Correct sends the text into the conversation itself, so the working agent reads it and acts on it. Use Correct for anything the agent has to change.</div>
+    <form @submit.prevent="askBtw">
+      <input class="wintake" style="width:100%; background:#101018; border:1px solid #2a2a35; border-radius:8px; padding:10px 14px; color:#e0e0e0"
+             ref="correctBox" v-model="btwText" :disabled="btwBusy"
+             :placeholder="btwBusy ? 'waiting for the answer…' : 'Ask the session a quick question…'" />
+      <div class="mt-2 flex gap-2">
+        <span class="text-xs px-3 py-1 rounded cursor-pointer" style="background:#1e293b;color:#93c5fd"
+              @click="askBtw">ask (no interrupt)</span>
+        <span class="text-xs px-3 py-1 rounded cursor-pointer" style="background:#3b2f14;color:#fbbf24"
+              @click="correct">correct (into the conversation)</span>
+      </div>
+    </form>
+    <div class="text-xs text-red-400 mt-1" v-if="btwError">{{ btwError }}</div>
+    <details v-for="x in btwLog" :key="x.id" class="btw-ask mt-2">
+      <summary><span class="tl-ts" :title="ts(x.at)">{{ rel(x.at) }}</span> <span class="btw-q">❯ {{ x.question }}</span></summary>
+      <div class="tl-text" v-html="lk(x.answer)"></div>
+    </details>
+  </div>
   <div class="sec" v-if="followupChildren.length">
     <h2 class="text-sm font-bold uppercase text-gray-400 mb-1">Followed up by</h2>
     <div v-for="c in followupChildren" class="text-sm">
       <a :href="taskHref(c.id)" class="text-blue-400 underline">#{{ c.id }}</a>
       <span class="text-gray-400 ml-1">{{ c.objective }}</span>
       <span class="text-xs text-gray-500 ml-2">{{ c.state.replace('_', ' ') }}</span>
-    </div>
-  </div>
-  <div class="sec" v-if="artifacts.length">
-    <h2 class="text-sm font-bold uppercase text-gray-400 mb-1">Artifacts</h2>
-    <div v-for="a in artifacts" class="art">
-      <a :href="viewerUrl(a)" target="_blank" class="underline">{{ a.path }}</a> <span class="text-gray-500">— {{ a.note }}</span>
-      <img v-if="isImg(a.path)" :src="artifactUrl(a)" :alt="a.note || a.path"
-           @error="$event.target.style.display='none'">
     </div>
   </div>
   <div class="sec" v-if="launchCommand">
@@ -361,7 +366,7 @@ body.discuss-open { padding-right: 50vw; }
   </div>
 </div>
 <div v-else>
-  <div class="text-xs text-gray-500 mb-2"><a href="/tasks" class="underline">← tasks</a></div>
+  <div class="text-xs text-gray-500 mb-2" v-if="!embed"><a href="/tasks" class="underline">← tasks</a></div>
   <div class="text-sm text-gray-400" v-if="!loadError">Loading work item…</div>
   <div v-else>
     <div class="text-sm text-red-400">{{ loadError }}</div>
@@ -391,10 +396,12 @@ window.addEventListener("error", event => showWorkFatal(event.error || event.mes
 window.addEventListener("unhandledrejection", event => showWorkFatal(event.reason));
 
 const DECLINED_REASON = "Proposal declined";
+const FILED_ACTIONS = ["ack", "archive", "decline", "cancel"];
 
 const app = frshtyApp({
   data() { return { features: {}, instanceName: "", thread: null, needsYou: 0,
                     peer: new URLSearchParams(location.search).get("peer") || "",
+                    embed: new URLSearchParams(location.search).get("embed") === "1",
                     peerBase: "",
                     item: null, loadError: "", timeline: [], events: [], artifacts: [], replyText: "", replyError: "", replyBusy: false,
                     timelineCap: 100, timelineFull: false,
@@ -407,7 +414,7 @@ const app = frshtyApp({
                     sourceItem: null, followupChildren: [], worktree: null, tickets: [],
                     session: null,
                     fupText: "", fupCtx: [], fupSlack: false, fupError: "", fupBusy: false,
-                    fupAgent: "claude", agents: ["claude"], runs: [],
+                    fupAgent: "claude", approveAgent: "claude", agents: ["claude"], runs: [],
                     projects: [], slackAvailable: false,
                     tagText: "", tagError: "", tagBusy: false,
                     debriefBusy: false, debriefError: "", actError: "", approveBusy: false, proposalText: null, continueBusy: false, linkmap: null,
@@ -583,6 +590,10 @@ const app = frshtyApp({
       return (this.peerBase || "") +
              `/api/work/items/${this.item.id}/transcript-image/${encodeURIComponent(img.id)}`;
     },
+    tellBoard(event, id) {
+      if (!this.embed) return;
+      window.parent.postMessage({ frshtyTask: event, id: id || this.item.id, peer: this.peer }, location.origin);
+    },
     async loadConfig() {
       try {
         const cfg = await (await fetch("/api/config")).json();
@@ -637,6 +648,7 @@ const app = frshtyApp({
         this.projects = d.projects || []; this.slackAvailable = !!d.slack_available;
         this.runs = d.runs || [];
         this.agents = d.agents && d.agents.length ? d.agents : ["claude"];
+        if (!this.agents.includes(this.approveAgent)) this.approveAgent = this.agents[0];
         const known = new Set(this.projects.map(p => p.key));
         const parent = (this.item.contexts || "").split(",").filter(Boolean);
         if (!this._fupSeeded) {
@@ -682,6 +694,7 @@ const app = frshtyApp({
                                images: tray ? PasteImages.payload(tray) : [] }),
       });
       if (!r.ok) { const d = await r.json(); this.fuError[f.id] = d.error || ("send failed HTTP " + r.status); }
+      else this.tellBoard("changed");
       await this.refresh();
     },
     async fupLaunch() {
@@ -699,6 +712,7 @@ const app = frshtyApp({
         });
         const d = await r.json();
         if (!r.ok) { this.fupError = d.error || ("launch failed HTTP " + r.status); return; }
+        if (this.embed) { this.tellBoard("open", d.item_id); return; }
         location.href = this.taskHref(d.item_id);
       } catch (e) {
         this.fupError = "launch failed: " + e.message;
@@ -732,11 +746,11 @@ const app = frshtyApp({
       try {
         const r = await fetch(this.api(`/api/work/items/${this.item.id}/approve`), {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ objective: this.proposalText ?? this.item.objective }),
+          body: JSON.stringify({ agent: this.approveAgent, objective: this.proposalText ?? this.item.objective }),
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) this.actError = d.error || ("approve failed HTTP " + r.status);
-        else this.proposalText = null;
+        else { this.proposalText = null; this.tellBoard("changed"); }
       } catch (e) {
         this.actError = "approve failed: " + e.message;
       } finally {
@@ -780,7 +794,9 @@ const app = frshtyApp({
           body: JSON.stringify({ action }),
         });
         if (!r.ok) { const d = await r.json(); this.actError = d.error || ("action failed HTTP " + r.status); }
+        else if (this.embed && FILED_ACTIONS.includes(action)) { this.tellBoard("filed"); return; }
         else if (action === "ack" || action === "archive") { location.href = "/tasks"; return; }
+        else this.tellBoard("changed");
       } catch (e) {
         this.actError = "action failed: " + e.message;
       }
@@ -883,6 +899,7 @@ const app = frshtyApp({
           return false;
         }
         this.replyText = "";
+        this.tellBoard("changed");
       } catch (e) {
         this.replyError = "reply failed: " + e.message;
         return false;
@@ -895,6 +912,7 @@ const app = frshtyApp({
   },
   mounted() {
     this._refreshSeq = 0;
+    if (this.embed) document.head.appendChild(Object.assign(document.createElement("base"), { target: "_top" }));
     this.loadConfig();
     this.loadPeerBase();
     this.loadLinkmap();

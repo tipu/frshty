@@ -1,4 +1,6 @@
 (function () {
+    if (new URLSearchParams(window.location.search).get('embed') === '1') return;
+
     function mountInstancePicker() {
         fetch('/api/gateway/instances').then(r => r.ok ? r.json() : null).then(d => {
             if (!d || !Array.isArray(d.instances) || !d.instances.length) return;
@@ -26,6 +28,7 @@
             select.addEventListener('change', () => {
                 const params = new URLSearchParams(window.location.search);
                 params.delete('frshty_instance');
+                params.delete('open');
                 const query = params.toString();
                 const next = window.location.pathname + (query ? '?' + query : '');
                 window.location.href = '/api/gateway/select?key=' + encodeURIComponent(select.value)

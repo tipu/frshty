@@ -11,29 +11,29 @@
  */
 (function () {
 	const SECTIONS = [
-		{ title: 'Workspace', links: [
-			{ href: '/', label: 'Inbox', icon: '◉' },
-			{ href: '/global', label: 'Global', icon: '◎' },
-		]},
 		{ title: 'Work', links: [
-			{ href: '/standup', label: 'Standup', icon: '☀' },
 			{ href: '/tasks', label: 'Tasks', icon: '◈', match: ['/tasks', '/threads'] },
-			{ href: '/autopilot', label: 'Autopilot', icon: '◆' },
-			{ href: '/reviews', label: 'Reviews', icon: '◐' },
-			{ href: '/today', label: 'Today', icon: '☉' },
-			{ href: '/wizard', label: 'Wizard', icon: '✦' },
-			{ href: '/tickets', label: 'Tickets', icon: '◑' },
-			{ href: '/prd', label: 'PRD', icon: '▤' },
-			{ href: '/scheduled', label: 'Scheduled', icon: '◔' },
-			{ href: '/slack', label: 'Slack', icon: '◕' },
-			{ href: '/upwork', label: 'Upwork', icon: '◌', feature: 'upwork' },
+			{ href: '/tickets', label: 'Tickets', icon: '◑', pinnedBy: 'tickets' },
+			{ href: '/reviews', label: 'Reviews', icon: '◐', pinnedBy: 'review_prs' },
+			{ href: '/slack', label: 'Slack', icon: '◕', pinnedBy: 'slack' },
+			{ href: '/vnc', label: 'Screens', icon: '▣' },
+			{ href: '/timesheet', label: 'Timesheet', icon: '◒', feature: 'timesheet', pinnedBy: 'timesheet' },
+			{ href: '/billing', label: 'Billing', icon: '◓', feature: 'billing', pinnedBy: 'billing' },
 		]},
-		{ title: 'Admin', links: [
-			{ href: '/timesheet', label: 'Timesheet', icon: '◒', feature: 'timesheet' },
-			{ href: '/billing', label: 'Billing', icon: '◓', feature: 'billing' },
-			{ href: '/claude', label: 'Claude', icon: '◍' },
-			{ href: '/config', label: 'Config', icon: '◌' },
-		]},
+	];
+
+	const MORE = [
+		{ href: '/feed', label: 'Feed', icon: '◉', match: ['/feed', '/'] },
+		{ href: '/global', label: 'Global', icon: '◎' },
+		{ href: '/standup', label: 'Standup', icon: '☀' },
+		{ href: '/autopilot', label: 'Autopilot', icon: '◆' },
+		{ href: '/today', label: 'Today', icon: '☉' },
+		{ href: '/wizard', label: 'Wizard', icon: '✦' },
+		{ href: '/prd', label: 'PRD', icon: '▤' },
+		{ href: '/scheduled', label: 'Scheduled', icon: '◔' },
+		{ href: '/upwork', label: 'Upwork', icon: '◌', feature: 'upwork' },
+		{ href: '/claude', label: 'Claude', icon: '◍' },
+		{ href: '/config', label: 'Config', icon: '◌' },
 	];
 
 	function pathMatches(path, href) {
@@ -53,7 +53,8 @@
 	// page having to know its own breadcrumb. Each entry is [section, page] —
 	// the rail's section header is reused as the breadcrumb root.
 	const CRUMBS = {
-		'/': ['Workspace', 'Inbox'],
+		'/': ['Workspace', 'Feed'],
+		'/feed': ['Workspace', 'Feed'],
 		'/global': ['Workspace', 'Global'],
 		'/standup': ['Work', 'Standup'],
 		'/tasks': ['Work', 'Tasks'],
@@ -94,26 +95,43 @@
 			crumbs: { type: Array, default: null },
 			// "wide" → no max-width on .ln-page-wide, for table-dense pages.
 			width: { type: String, default: 'normal' },
+			// "bare" → the page content alone, for a page shown in a frame.
+			bare: { type: Boolean, default: false },
 		},
 		data() {
 			return { railOpen: false };
 		},
 		computed: {
 			sections() {
-				const f = this.features || {};
-				const path = window.location.pathname;
 				return SECTIONS.map(section => ({
 					title: section.title,
-					links: section.links
-						.filter(l => !l.feature || f[l.feature] !== false)
-						.map(l => Object.assign({}, l, {
-							active: linkActive(path, l),
-							count: this.counts[l.label.toLowerCase()] || 0,
-						})),
+					links: this.railLinks(section.links.filter(l => this.pinned(l))),
 				}));
+			},
+			moreLinks() {
+				const unpinned = SECTIONS.flatMap(s => s.links).filter(l => !this.pinned(l));
+				return this.railLinks([...unpinned, ...MORE]);
+			},
+			moreActive() {
+				return this.moreLinks.some(l => l.active);
 			},
 			breadcrumbs() {
 				return this.crumbs || crumbsForPath(window.location.pathname);
+			},
+		},
+		methods: {
+			pinned(l) {
+				return !l.pinnedBy || (this.features || {})[l.pinnedBy] === true;
+			},
+			railLinks(links) {
+				const f = this.features || {};
+				const path = window.location.pathname;
+				return links
+					.filter(l => !l.feature || f[l.feature] !== false)
+					.map(l => Object.assign({}, l, {
+						active: linkActive(path, l),
+						count: this.counts[l.label.toLowerCase()] || 0,
+					}));
 			},
 		},
 		// The topbar is sticky. Every other sticky panel on the page has to
@@ -149,7 +167,8 @@
 			if (this._topbarObserver) this._topbarObserver.disconnect();
 		},
 		template: `
-			<div class="ln-root">
+			<div class="ln-root ln-root-bare" v-if="bare"><main class="ln-main"><div class="ln-page"><slot></slot></div></main></div>
+			<div class="ln-root" v-else>
 				<div class="ln-scrim" v-if="railOpen" @click="railOpen = false"></div>
 				<aside class="ln-rail" :class="{ on: railOpen }">
 					<div class="ln-brand">
@@ -159,10 +178,6 @@
 							<div class="ln-brand-sub">{{ instance }}</div>
 						</div>
 					</div>
-					<a class="ln-cmdk" href="/">
-						<kbd>⌘</kbd><kbd>K</kbd>
-						<span>Jump to…</span>
-					</a>
 					<template v-for="section in sections" :key="section.title">
 						<div class="ln-nav-section">
 							<div class="ln-nav-title">{{ section.title }}</div>
@@ -175,6 +190,16 @@
 							</a>
 						</div>
 					</template>
+					<details class="ln-nav-more" :open="moreActive">
+						<summary class="ln-nav-title">More</summary>
+						<a v-for="l in moreLinks" :key="l.href"
+							 :href="l.href"
+							 :class="['ln-navitem', { on: l.active }]">
+							<span class="ln-nav-icon">{{ l.icon }}</span>
+							<span>{{ l.label }}</span>
+							<span v-if="l.count" class="ln-nav-count">{{ l.count }}</span>
+						</a>
+					</details>
 					<div class="ln-rail-foot">
 						<div class="ln-avatar">{{ userInitials || (userName || instance).slice(0, 2).toUpperCase() }}</div>
 						<div>
@@ -200,10 +225,7 @@
 								</template>
 							</div>
 							<div class="ln-topbar-actions">
-								<slot name="actions">
-									<button class="ln-btn ln-btn-ghost" title="Filter view (not wired)">Filter</button>
-									<button class="ln-btn ln-btn-ghost" title="Display options (not wired)">Display</button>
-								</slot>
+								<slot name="actions"></slot>
 							</div>
 						</div>
 						<slot></slot>

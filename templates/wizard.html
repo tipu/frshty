@@ -192,6 +192,7 @@ frshtyApp({
         const loaded = ref(false);
         const loadError = ref('');
         const instanceName = ref('');
+        const features = ref({});
         const dryRun = ref(localStorage.getItem('wizard.dryRun') !== 'false');
         const busy = reactive({});
         const loadingDraft = reactive({});
@@ -238,6 +239,7 @@ frshtyApp({
                 if (currentIndex.value >= items.value.length) currentIndex.value = Math.max(0, items.value.length - 1);
                 const cfg = await cfgResp.json();
                 instanceName.value = cfg.job?.key || '';
+                features.value = cfg.features || {};
             } catch (e) {
                 loadError.value = e.message || String(e);
             } finally {
@@ -450,7 +452,7 @@ frshtyApp({
         });
 
         return {
-            items, currentIndex, current, loaded, loadError, instanceName,
+            items, currentIndex, current, loaded, loadError, instanceName, features,
             dryRun, busy, loadingDraft, actionErr, lastSendPreview,
             blockLabel, draftKey, firstActionIdx, toggleDryRun,
             ensureReplyDraft, ensurePingDraft,
