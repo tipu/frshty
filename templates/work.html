@@ -420,7 +420,7 @@ frshtyApp({
       return snoozed ? "Filter · " + snoozed + " snoozed" : "Filter";
     },
     composeShown() {
-      return this.composeOpen || !this.targetMeta.personalLoaded || !!this.intakeText || this.intakeContexts.length > 0;
+      return this.composeOpen || !this.targetMeta.personalLoaded || this.intakeAgent !== this.targetMeta.agents[0] || !!this.intakeText || this.intakeContexts.length > 0;
     },
     openKey() {
       return this.openTask ? this.rowKey(this.openTask) : "";

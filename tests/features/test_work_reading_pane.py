@@ -60,6 +60,10 @@ location.search = "?open=5";
 out.earlyBefore = early.openKey;
 early.refresh().then(() => {
 out.earlyAfter = early.openKey;
+const up = board();
+up.instanceName = up.boardInstance = "quartz";
+up.localMeta = { projects: [], agents: ["claude", "codex"], slackAvailable: false, personalLoaded: true };
+out.composer = [up.composeShown, (up.intakeAgent = "codex", up.composeShown)];
 out.composerWithoutHost = [early.targetMeta.personalLoaded, early.composeShown];
 console.log(JSON.stringify(out));
 });
@@ -115,6 +119,17 @@ class TestReadingPane:
 
     def test_the_project_choices_show_when_the_default_host_is_down(self, board):
         assert board["composerWithoutHost"] == [False, True]
+
+    def test_a_saved_agent_that_is_not_the_default_always_shows(self, board):
+        assert board["composer"] == [False, True]
+
+
+@pytest.mark.parametrize("page", sorted(p.name for p in pathlib.Path("templates").glob("*.html")
+                                        if ':features="features"' in p.read_text()
+                                        and not p.name.startswith("redesign_")))
+def test_every_page_gives_the_rail_its_features(page):
+    text = pathlib.Path("templates", page).read_text()
+    assert "cfg.features" in text or "config.features" in text or ".features ||" in text
 
 
 class TestHealthReports:

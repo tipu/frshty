@@ -28,6 +28,7 @@
             select.addEventListener('change', () => {
                 const params = new URLSearchParams(window.location.search);
                 params.delete('frshty_instance');
+                params.delete('open');
                 const query = params.toString();
                 const next = window.location.pathname + (query ? '?' + query : '');
                 window.location.href = '/api/gateway/select?key=' + encodeURIComponent(select.value)
