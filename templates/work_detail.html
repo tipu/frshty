@@ -218,7 +218,8 @@ body.discuss-open { padding-right: 50vw; }
         <template v-else>{{ f.kind }} · {{ f.workspace }} · {{ f.recipient }} · {{ f.status }}</template>
       </div>
       <textarea v-if="f.status === 'draft'" v-model="fuText[f.id]" rows="3"
-                :placeholder="f.kind === 'work_item' ? 'Paste an image to attach it to the run…' : ''"
+                :placeholder="f.kind === 'work_item' ? 'Paste an image to attach it to the run… Enter launches a run, Shift+Enter adds a line.' : 'Enter sends, Shift+Enter adds a line.'"
+                @keydown.enter="onComposeEnter($event, () => (fuText[f.id] || '').trim() && fuSend(f))"
                 @paste="onDraftPaste(f, $event)"
                 style="width:100%;background:#0b0b10;border:1px solid #2a2a35;border-radius:6px;color:#e0e0e0;padding:6px 10px;margin-top:6px"></textarea>
       <paste-tray v-if="f.status === 'draft' && fuTray[f.id]" :tray="fuTray[f.id]"></paste-tray>
@@ -262,7 +263,8 @@ body.discuss-open { padding-right: 50vw; }
     <h2 class="text-sm font-bold uppercase text-gray-400 mb-1">Follow up</h2>
     <div class="text-xs text-gray-600 mb-2">Launch a new run that gets this item's objective, summary and artifacts as context.</div>
     <textarea v-model="fupText" rows="3" @paste="onPaste(fupTray, $event)"
-              placeholder="Objective for the follow-up run… Paste an image to attach it."
+              @keydown.enter="onComposeEnter($event, fupLaunch)"
+              placeholder="Objective for the follow-up run… Paste an image to attach it. Enter launches a run, Shift+Enter adds a line."
               style="width:100%;background:#101018;border:1px solid #2a2a35;border-radius:8px;color:#e0e0e0;padding:10px 14px"></textarea>
     <paste-tray :tray="fupTray"></paste-tray>
     <div class="text-xs mt-1" style="color:#fbbf24" v-if="$questionWarning(fupText)">{{ $questionWarning(fupText) }}</div>
@@ -408,7 +410,7 @@ const app = frshtyApp({
                     timelineImagesOpen: {},
                     systemPrompt: "", showPrompt: false, launchCommand: "",
                     btwText: "", btwError: "", btwBusy: false, debriefStatus: "",
-                    followups: [], fuText: {}, fuCtx: {}, fuSlack: {}, fuAgent: {}, fuError: {},
+                    followups: [], fuText: {}, fuCtx: {}, fuSlack: {}, fuAgent: {}, fuError: {}, fuBusy: {},
                     fuExplainText: {}, fuExplainBusy: {},
                     fuTray: {}, fupTray: PasteImages.tray(),
                     sourceItem: null, followupChildren: [], worktree: null, tickets: [],
@@ -681,21 +683,34 @@ const app = frshtyApp({
       const kind = String(f.kind || "").replace("_", " ") || "draft";
       this.fuError[f.id] = "a " + kind + " follow-up carries no image";
     },
+    onComposeEnter(e, submit) {
+      if (e.isComposing || e.keyCode === 229 || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      if (!e.repeat) submit();
+    },
     async fuSend(f) {
+      if (this.fuBusy[f.id]) return;
       this.fuError[f.id] = "";
       const tray = this.fuTray[f.id];
       const block = tray ? PasteImages.submitBlock(tray) : "";
       if (block) { this.fuError[f.id] = block; return; }
-      const r = await fetch(this.api(`/api/work/followups/${f.id}/send`), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: this.fuText[f.id] || "",
-                               contexts: this.fuCtx[f.id] || [], slack: !!this.fuSlack[f.id],
-                               agent: this.fuAgent[f.id] || "claude",
-                               images: tray ? PasteImages.payload(tray) : [] }),
-      });
-      if (!r.ok) { const d = await r.json(); this.fuError[f.id] = d.error || ("send failed HTTP " + r.status); }
-      else this.tellBoard("changed");
-      await this.refresh();
+      this.fuBusy[f.id] = true;
+      try {
+        const r = await fetch(this.api(`/api/work/followups/${f.id}/send`), {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: this.fuText[f.id] || "",
+                                 contexts: this.fuCtx[f.id] || [], slack: !!this.fuSlack[f.id],
+                                 agent: this.fuAgent[f.id] || "claude",
+                                 images: tray ? PasteImages.payload(tray) : [] }),
+        });
+        if (!r.ok) { const d = await r.json(); this.fuError[f.id] = d.error || ("send failed HTTP " + r.status); }
+        else this.tellBoard("changed");
+        await this.refresh();
+      } catch (e) {
+        this.fuError[f.id] = "send failed: " + e.message;
+      } finally {
+        delete this.fuBusy[f.id];
+      }
     },
     async fupLaunch() {
       const text = this.fupText.trim();
@@ -712,6 +727,7 @@ const app = frshtyApp({
         });
         const d = await r.json();
         if (!r.ok) { this.fupError = d.error || ("launch failed HTTP " + r.status); return; }
+        this.fupText = "";
         if (this.embed) { this.tellBoard("open", d.item_id); return; }
         location.href = this.taskHref(d.item_id);
       } catch (e) {
