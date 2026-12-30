@@ -9,16 +9,15 @@ the work debrief loop, reads the checks of that pull request and, once they
 pass or fail, sends the result into the agent's pane, so the session goes on
 without spending a turn per poll.
 
-The checks are read with the get_pr_checks of the platform that
-make_platform builds from the config of the project the run was launched for,
-in the repository the run's working directory pushes to. A GitHub project
-reads them with gh under its gh account. A Bitbucket project reads them from
-the Bitbucket API of its workspace and never runs gh. A line
-`waiting on owner/repo#N checks` names another repository, and the ci_wait
-event keeps it as `repo`. When GitHub answers that the pull request does not
-exist, the agent is resumed with that fact on the same scan. A wait that sees
-no checks for CI_WAIT_NO_CHECKS_MINUTES, or no result for CI_WAIT_MAX_MINUTES,
-resumes the agent with that fact rather than holding it forever. A ci_wait_done event closes the wait; it is written
+The checks are read with get_pr_checks of the platform of the project the run
+was launched for, Bitbucket or GitHub, under that project's account, in the
+repository the run's working directory pushes to. A line
+`waiting on owner/repo#N checks` names another repository on that platform, and
+the ci_wait event keeps it as `repo`. When the platform answers that the pull
+request does not exist, the agent is resumed with that fact on the
+same scan. A wait that sees no checks for CI_WAIT_NO_CHECKS_MINUTES,
+or no result for CI_WAIT_MAX_MINUTES, resumes the agent with that fact rather
+than holding it forever. A ci_wait_done event closes the wait; it is written
 only after the message reached the pane, so a failed send is tried again on
 the next scan.
 """
@@ -26,16 +25,19 @@ import re
 import subprocess
 from datetime import datetime, timezone
 
+import httpx
+
 import core.db as db
 import core.git_util as git_util
 import core.log as log
-from features.platforms import BitbucketPlatform, GitHubPlatform, make_platform
+from features.platforms import BitbucketPlatform, GitHubPlatform
 from features.pr_ci import ci_summary, failing_check_names
 from services import work_launch, work_store
 
 CI_WAIT_NO_CHECKS_MINUTES = 10
 CI_WAIT_MAX_MINUTES = 120
 _REMOTE_SLUG = re.compile(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$")
+_REMOTE_HOST = re.compile(r"(?:[\w+]+://)?(?:[^@/]*@)?([^:/]+)")
 
 RESULT_PROMPT = (
     work_store.BOARD_PROMPT_MARKER + " The board watched the checks of {ref}. Result: {result}. "
@@ -44,23 +46,47 @@ RESULT_PROMPT = (
 )
 
 
-def _repo_slug(cwd: str) -> str:
-    """owner/name of the repository `cwd` pushes to, "" when it has none."""
+def _origin(cwd: str) -> str:
+    """The URL of the repository `cwd` pushes to, "" when it has none."""
     if not cwd:
         return ""
     try:
-        out = git_util.run_git(cwd, ["remote", "get-url", "origin"], timeout=15)
+        return git_util.run_git(cwd, ["remote", "get-url", "origin"], timeout=15).stdout.strip()
     except (git_util.GitCommandError, OSError, subprocess.SubprocessError):
         return ""
-    match = _REMOTE_SLUG.search(out.stdout.strip())
+
+
+def _repo_slug(cwd: str) -> str:
+    """owner/name of the repository `cwd` pushes to, "" when it has none."""
+    match = _REMOTE_SLUG.search(_origin(cwd))
     return f"{match.group(1)}/{match.group(2)}" if match else ""
 
 
-def _platform(env_key: str) -> GitHubPlatform | BitbucketPlatform | None:
-    """The platform of the run's project, None when that project has no config."""
-    config = (work_launch._instance_config(env_key) if env_key
-              else work_launch.personal_config())
-    return make_platform(config) if config else None
+def _platform(row: dict, slug: str) -> BitbucketPlatform | GitHubPlatform | None:
+    """A reader for `slug` on the platform and account of the run's project.
+
+    A run holds an env_key only when its project pins an agent environment, so
+    the projects the task selected count as well. The host of the run's
+    repository decides between projects on different platforms. None when no
+    loaded project can read that repository."""
+    env_key = row["env_key"] or ""
+    keys = ([env_key] if env_key else []) + work_launch._context_keys(row["contexts"])
+    configs = [c for c in map(work_launch._instance_config, keys) if c]
+    if env_key and not work_launch._instance_config(env_key):
+        return None
+    if not configs:
+        configs = [work_launch.personal_config() or {}]
+    origin = _REMOTE_HOST.match(_origin(row["cwd"]))
+    host = next((name for name in ("bitbucket", "github")
+                 if origin and name in origin.group(1).lower()), "")
+    config = next((c for c in configs
+                   if not host or ((c.get("job") or {}).get("platform") or "github") == host), None)
+    if config is None:
+        return None
+    if (config.get("job") or {}).get("platform") == "bitbucket":
+        return BitbucketPlatform(config)
+    account = (config.get("github") or {}).get("account") or ""
+    return GitHubPlatform({"github": {"repo": slug, "account": account}, "workspace": {}})
 
 
 def _minutes_since(stamp: str, now: datetime) -> float:
@@ -79,16 +105,18 @@ def _result(row: dict, now: datetime) -> str:
     if not slug:
         return ("the board could not read the repository of "
                 f"{row['cwd'] or 'this run'}, so it did not watch the checks")
-    platform = _platform(row["env_key"] or "")
-    if platform is None:
-        return "the board has no config for this project, so it did not watch the checks"
-    repo = slug
-    if isinstance(platform, BitbucketPlatform):
-        owner, repo = slug.split("/", 1)
-        if owner.lower() != platform.org.lower():
-            return (f"the board reads Bitbucket checks only in the workspace {platform.org}, "
-                    f"so it did not watch the checks of {slug}#{row['pr']}")
-    checks = platform.get_pr_checks(repo, row["pr"])
+    forge = "GitHub"
+    try:
+        platform = _platform(row, slug)
+        if platform is None:
+            return ("the board has no loaded project that can read "
+                    f"{slug}, so it did not watch the checks")
+        if isinstance(platform, BitbucketPlatform):
+            forge = "Bitbucket"
+        checks = platform.get_pr_checks(slug, row["pr"])
+        missing = checks is None and platform.pr_missing(slug, row["pr"])
+    except (httpx.HTTPError, OSError, KeyError, ValueError, subprocess.SubprocessError):
+        checks, missing = None, False
     summary = ci_summary(checks)
     if summary == "passing":
         return "every check passed"
@@ -98,10 +126,9 @@ def _result(row: dict, now: datetime) -> str:
         if age >= CI_WAIT_NO_CHECKS_MINUTES:
             return f"no checks were reported in {CI_WAIT_NO_CHECKS_MINUTES} minutes"
         return ""
-    if (checks is None and isinstance(platform, GitHubPlatform)
-            and platform.pr_missing(slug, row["pr"])):
-        return (f"GitHub answered that {slug}#{row['pr']} does not exist, "
-                "or that the gh account of this project cannot see it")
+    if missing:
+        return (f"{forge} answered that {slug}#{row['pr']} does not exist, "
+                "or that the account of this project cannot see it")
     if checks is None:
         log.emit("work_ci_wait_read_failed",
                  f"work item {row['item_id']}: the checks of {slug}#{row['pr']} "
@@ -115,7 +142,7 @@ def sweep_ci_waits(now: datetime | None = None) -> list[dict]:
     """Resume every agent whose pull request checks finished."""
     now_dt = now or datetime.now(timezone.utc)
     rows = db.query_all(
-        "SELECT i.id AS item_id, r.id AS run_id, r.tmux_key, r.cwd, r.env_key, "
+        "SELECT i.id AS item_id, r.id AS run_id, r.tmux_key, r.cwd, r.env_key, i.contexts, "
         "e.id AS event_id, e.payload, e.created_at AS waited_at "
         "FROM work_items i JOIN work_runs r ON r.id = "
         "(SELECT r2.id FROM work_runs r2 WHERE r2.work_item_id = i.id ORDER BY r2.id DESC LIMIT 1) "

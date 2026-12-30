@@ -3,10 +3,10 @@ import json
 import subprocess
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 
 import core.db as db
-import features.platforms as platforms
 from features.platforms import BitbucketPlatform, GitHubPlatform
 from services import auth_health, work_ci_wait, work_launch, work_store
 
@@ -32,7 +32,7 @@ def _events(item_id, kind):
         (item_id, kind))]
 
 
-class _Checks(GitHubPlatform):
+class _Checks:
     def __init__(self, checks, missing=False):
         self.checks = checks
         self.missing = missing
@@ -50,7 +50,9 @@ class _Checks(GitHubPlatform):
 def board(monkeypatch):
     state = {"checks": _Checks([]), "sent": [], "send_ok": True}
     monkeypatch.setattr(work_ci_wait, "_repo_slug", lambda cwd: "owner/repo")
-    monkeypatch.setattr(work_ci_wait, "_platform", lambda env_key: state["checks"])
+    monkeypatch.setattr(work_ci_wait, "_platform",
+                        lambda env_key, slug: state.setdefault("slugs", []).append(slug)
+                        or state["checks"])
     monkeypatch.setattr(work_store, "tmux_send",
                         lambda key, text: state["sent"].append((key, text)) or state["send_ok"])
     return state
@@ -161,6 +163,7 @@ class TestSweep:
         [action] = _sweep(item_id)
         assert action["ref"] == "other-org/other#7"
         assert ("other-org/other", 7) in board["checks"].read
+        assert board["slugs"][-1] == "other-org/other"
         [text] = _sent(board, item_id)
         assert "checks of other-org/other#7" in text
         assert "`waiting on other-org/other#7 checks`" in text
@@ -205,112 +208,6 @@ class TestRepoSlug:
         assert work_ci_wait._repo_slug(str(tmp_path)) == ""
 
 
-class _BitbucketResponse:
-    def __init__(self, status_code, values):
-        self.status_code = status_code
-        self.text = ""
-        self._values = values
-
-    def json(self):
-        return {"values": self._values}
-
-
-class _BitbucketClient:
-    def __init__(self, state):
-        self.state = state
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def get(self, url):
-        self.state["urls"].append(url)
-        return _BitbucketResponse(self.state["status"], self.state["values"])
-
-
-BITBUCKET_CONFIG = {
-    "job": {"key": "bb", "platform": "bitbucket"},
-    "bitbucket": {"org": "moheaworks", "user": "bb-user", "token": "bb-token"},
-    "repos": [{"name": "app"}],
-    "workspace": {},
-}
-
-
-@pytest.fixture
-def bitbucket(monkeypatch):
-    state = {"urls": [], "status": 200, "values": [], "sent": [], "gh": [], "broken": []}
-    monkeypatch.setattr(work_launch, "personal_config", lambda: BITBUCKET_CONFIG)
-    monkeypatch.setattr(work_ci_wait, "_repo_slug", lambda cwd: "moheaworks/app")
-    monkeypatch.setattr(platforms, "resolve_env", lambda config, section, key: "x")
-    monkeypatch.setattr(platforms, "get_repos", lambda config: config["repos"])
-    monkeypatch.setattr(platforms.external_log, "client",
-                        lambda provider, **kw: _BitbucketClient(state))
-    real_run = subprocess.run
-
-    def run(args, *a, **kw):
-        if args and args[0] == "gh":
-            state["gh"].append(args)
-            return subprocess.CompletedProcess(args, 4, stdout="", stderr="gh auth login")
-        return real_run(args, *a, **kw)
-
-    monkeypatch.setattr(platforms.subprocess, "run", run)
-    monkeypatch.setattr(auth_health, "record_broken",
-                        lambda *a, **kw: state["broken"].append(a))
-    monkeypatch.setattr(work_store, "tmux_send",
-                        lambda key, text: state["sent"].append((key, text)) or True)
-    return state
-
-
-class TestBitbucketInstance:
-    def test_the_platform_comes_from_the_instance_config(self, bitbucket):
-        assert isinstance(work_ci_wait._platform(""), BitbucketPlatform)
-
-    def test_passing_statuses_resume_the_agent_without_gh(self, bitbucket):
-        item_id, _ = _parked()
-        bitbucket["values"] = [{"name": "build", "state": "SUCCESSFUL", "url": ""}]
-        [action] = _sweep(item_id)
-        assert action["result"] == "every check passed"
-        assert bitbucket["urls"] == [
-            "https://api.bitbucket.org/2.0/repositories/moheaworks/app/pullrequests/42"
-            "/statuses?pagelen=50"]
-        assert bitbucket["gh"] == []
-        assert bitbucket["broken"] == []
-
-    def test_an_unreadable_status_list_waits_without_gh(self, bitbucket):
-        item_id, _ = _parked()
-        bitbucket["status"] = 404
-        assert _sweep(item_id) == []
-        assert _item(item_id)["state"] == "waiting_external"
-        later = datetime.now(timezone.utc) + timedelta(
-            minutes=work_ci_wait.CI_WAIT_MAX_MINUTES + 1)
-        [action] = _sweep(item_id, later)
-        assert "still unknown" in action["result"]
-        assert bitbucket["gh"] == []
-        assert bitbucket["broken"] == []
-
-    def test_a_repository_of_another_workspace_is_not_watched(self, bitbucket):
-        item_id, _ = _parked(tail="waiting on other-ws/app#7 checks")
-        [action] = _sweep(item_id)
-        assert "only in the workspace moheaworks" in action["result"]
-        assert bitbucket["urls"] == []
-        assert bitbucket["gh"] == []
-        assert bitbucket["broken"] == []
-
-
-class TestCiWaitRule:
-    def test_a_bitbucket_instance_names_bitbucket_and_its_workspace(self):
-        rule = work_launch._ci_wait_rule(BITBUCKET_CONFIG)
-        assert "Bitbucket pull request" in rule
-        assert "`waiting on moheaworks/repo#N checks`" in rule
-        assert "owner/repo" not in rule
-
-    def test_a_github_instance_keeps_the_owner_repo_form(self):
-        rule = work_launch._ci_wait_rule({"job": {"platform": "github"}})
-        assert "`waiting on owner/repo#N checks`" in rule
-        assert "Bitbucket" not in rule
-
 
 class TestPrMissing:
     @pytest.mark.parametrize("returncode,stderr,missing", [
@@ -325,3 +222,162 @@ class TestPrMissing:
         monkeypatch.setattr(platform, "_run_gh", lambda args: subprocess.CompletedProcess(
             args, returncode, stdout="", stderr=stderr))
         assert platform.pr_missing("o/r", 9) is missing
+
+
+class _Response:
+    def __init__(self, status_code, payload=None):
+        self.status_code = status_code
+        self.payload = payload or {}
+        self.text = json.dumps(self.payload)
+
+    def json(self):
+        return self.payload
+
+
+@pytest.fixture
+def bitbucket(monkeypatch):
+    """A board whose only project is on Bitbucket, with gh signed out."""
+    config = {"job": {"platform": "bitbucket"},
+              "bitbucket": {"org": "home-org", "user": "u", "token": "t"},
+              "workspace": {"root": "/tmp", "repos": []}}
+    state = {"answers": {}, "read": [], "gh": [], "sent": []}
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url, **kwargs):
+            path = url.split("/repositories/", 1)[1].split("?")[0]
+            state["read"].append(path)
+            return state["answers"].get(path) or _Response(404)
+
+    def _gh(self, args):
+        state["gh"].append(args)
+        auth_health.record_broken("gh", "gh pr checks exited 4")
+        return subprocess.CompletedProcess(args, 4, "", "please run: gh auth login")
+
+    monkeypatch.setattr(work_launch, "personal_config", lambda: config)
+    monkeypatch.setattr(work_launch, "_instance_config", lambda key: config)
+    monkeypatch.setattr("features.platforms.external_log.client", _Client)
+    monkeypatch.setattr(GitHubPlatform, "_run_gh", _gh)
+    monkeypatch.setattr(work_store, "tmux_send",
+                        lambda key, text: state["sent"].append((key, text)) or True)
+    return state
+
+
+class TestBitbucketProject:
+    STATUSES = "other-org/app/pullrequests/7/statuses"
+
+    def test_the_checks_are_read_from_bitbucket_and_gh_is_not_called(self, bitbucket):
+        item_id, _ = _parked(tail="waiting on other-org/app#7 checks")
+        bitbucket["answers"][self.STATUSES] = _Response(
+            200, {"values": [{"name": "build", "state": "SUCCESSFUL"}]})
+        [action] = _sweep(item_id)
+        assert action["result"] == "every check passed"
+        assert self.STATUSES in bitbucket["read"]
+        assert bitbucket["gh"] == []
+
+    def test_a_failed_read_opens_no_gh_sign_in_task(self, bitbucket):
+        item_id, _ = _parked(tail="waiting on other-org/app#7 checks")
+        bitbucket["answers"][self.STATUSES] = _Response(500)
+        bitbucket["answers"]["other-org/app/pullrequests/7"] = _Response(200)
+        before = db.query_one("SELECT COUNT(*) AS n FROM work_items WHERE state = 'proposed'")["n"]
+        assert _sweep(item_id) == []
+        assert _item(item_id)["state"] == "waiting_external"
+        assert db.query_one("SELECT COUNT(*) AS n FROM work_items"
+                            " WHERE state = 'proposed'")["n"] == before
+        assert bitbucket["gh"] == []
+
+    def test_a_missing_pull_request_names_bitbucket(self, bitbucket):
+        item_id, _ = _parked(tail="waiting on other-org/app#7 checks")
+        [action] = _sweep(item_id)
+        assert action["result"].startswith("Bitbucket answered that other-org/app#7 does not exist")
+
+    def test_the_selected_project_decides_when_it_pins_no_agent_environment(
+            self, bitbucket, monkeypatch):
+        config = work_launch.personal_config()
+        monkeypatch.setattr(work_launch, "personal_config",
+                            lambda: {"job": {"platform": "github"}})
+        monkeypatch.setattr(work_launch, "_instance_config",
+                            lambda key: config if key == "proj" else None)
+        item_id, _ = _parked(tail="waiting on other-org/app#7 checks")
+        db.execute("UPDATE work_items SET contexts = 'slack,proj' WHERE id = ?", (item_id,))
+        bitbucket["answers"][self.STATUSES] = _Response(
+            200, {"values": [{"name": "build", "state": "SUCCESSFUL"}]})
+        [action] = _sweep(item_id)
+        assert action["result"] == "every check passed"
+        assert bitbucket["gh"] == []
+
+    @pytest.mark.parametrize("error", [
+        httpx.ConnectError("no route"), FileNotFoundError("projects_dir"),
+        ValueError("not JSON"), KeyError("org"), subprocess.TimeoutExpired(["gh"], 60)])
+    def test_a_read_error_keeps_the_wait_and_the_cap(self, bitbucket, monkeypatch, error):
+        def _down(self, repo, pr_id):
+            raise error
+
+        monkeypatch.setattr(BitbucketPlatform, "get_pr_checks", _down)
+        item_id, _ = _parked(tail="waiting on other-org/app#7 checks")
+        assert _sweep(item_id) == []
+        assert _item(item_id)["state"] == "waiting_external"
+        later = datetime.now(timezone.utc) + timedelta(
+            minutes=work_ci_wait.CI_WAIT_MAX_MINUTES + 1)
+        [action] = _sweep(item_id, later)
+        assert "still unknown" in action["result"]
+
+    def test_a_short_repository_name_is_read_in_the_project_org(self, bitbucket):
+        platform = BitbucketPlatform(work_launch.personal_config())
+        path = "home-org/app/pullrequests/7/statuses"
+        bitbucket["answers"][path] = _Response(200, {"values": []})
+        assert platform.get_pr_checks("app", 7) == []
+        assert bitbucket["read"] == [path]
+
+    @pytest.mark.parametrize("config", [
+        None, {}, {"job": {"platform": "github"}, "github": {"account": "acct"}}])
+    def test_every_other_project_reads_github(self, monkeypatch, config):
+        monkeypatch.setattr(work_launch, "personal_config", lambda: config)
+        monkeypatch.setattr(work_launch, "_instance_config", lambda key: None)
+        platform = work_ci_wait._platform(_row(), "o/r")
+        assert isinstance(platform, GitHubPlatform)
+        assert platform.repo == "o/r"
+
+    def test_a_pinned_project_that_is_not_loaded_is_not_read_with_gh(self, bitbucket, monkeypatch):
+        monkeypatch.setattr(work_launch, "_instance_config", lambda key: None)
+        assert work_ci_wait._platform(_row(env_key="proj"), "o/r") is None
+        monkeypatch.setattr(work_launch, "_instance_config",
+                            {"gh": {"job": {"platform": "github"}}}.get)
+        assert work_ci_wait._platform(_row(env_key="proj", contexts="proj,gh"), "o/r") is None
+        item_id, _ = _parked(tail="waiting on other-org/app#7 checks")
+        db.execute("UPDATE work_runs SET env_key = 'proj' WHERE work_item_id = ?", (item_id,))
+        [action] = _sweep(item_id)
+        assert "no loaded project" in action["result"]
+        assert bitbucket["gh"] == []
+
+    @pytest.mark.parametrize("origin,expected", [
+        ("git@bitbucket.org:o/r.git", BitbucketPlatform),
+        ("ssh://git@bitbucket.org/o/r.git", BitbucketPlatform),
+        ("git+ssh://git@bitbucket.org/o/r.git", BitbucketPlatform),
+        ("https://user:pw@bitbucket.org/o/r.git", BitbucketPlatform),
+        ("git@bitbucket-client:o/r.git", BitbucketPlatform),
+        ("https://github.com/o/bitbucket.org-mirror.git", GitHubPlatform),
+        ("https://github.com/o/r.git", GitHubPlatform)])
+    def test_the_repository_host_picks_the_project(self, bitbucket, monkeypatch, origin, expected):
+        configs = {"gh": {"job": {"platform": "github"}}, "bb": work_launch.personal_config()}
+        monkeypatch.setattr(work_launch, "_instance_config", configs.get)
+        monkeypatch.setattr(work_ci_wait, "_origin", lambda cwd: origin)
+        for contexts in ("gh,bb", "bb,gh"):
+            assert isinstance(work_ci_wait._platform(_row(contexts=contexts), "o/r"), expected)
+
+    def test_a_bitbucket_repository_is_never_read_with_gh(self, monkeypatch):
+        monkeypatch.setattr(work_launch, "personal_config", lambda: {"job": {"platform": "github"}})
+        monkeypatch.setattr(work_ci_wait, "_origin", lambda cwd: "git@bitbucket.org:o/r.git")
+        assert work_ci_wait._platform(_row(), "o/r") is None
+
+
+def _row(env_key="", contexts="", cwd=""):
+    return {"env_key": env_key, "contexts": contexts, "cwd": cwd}

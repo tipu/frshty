@@ -159,9 +159,10 @@ def triage_and_fix_pr(platform, repo: str, pr_id: int, label: str,
     ) if green_names else ""
     fix_prompt = (
         f"CI failed: {', '.join(failed_names)}. Caused by our changes. Hint: {fix_hint}\n\n"
-        "Reproduce the failure locally first. Read `gh run view --log-failed` for the exact "
-        "errors, then find the local equivalent of each failing step (check "
-        ".github/workflows/, Makefile, package.json scripts, pyproject.toml). Run that "
+        "Reproduce the failure locally first. Read the log of each failed check for the exact "
+        "errors (`gh run view --log-failed` when the repository is on GitHub), then find the "
+        "local equivalent of each failing step (check .github/workflows/, "
+        "bitbucket-pipelines.yml, Makefile, package.json scripts, pyproject.toml). Run that "
         "command locally and confirm you see the same failure. Fix the code. Re-run the "
         "same command — it must pass locally before you commit. Only then commit and push. "
         "If you cannot get it green locally, do not push: say what you tried and stop."
