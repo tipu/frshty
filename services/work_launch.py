@@ -1013,7 +1013,8 @@ def _start(item_id: int, plan: dict, slack: bool, brief: str) -> dict:
             "Use that same tool for anything only the operator can supply — a "
             "secret, a one-time code, an approval — not only for a decision. A "
             "request written in prose does not reach the operator. "
-            + work_store.SECRET_RULE + _correspondence_rule(config) +
+            + work_store.SECRET_RULE + work_store.BLOCKED_SITE_RULE
+            + _correspondence_rule(config) +
             "When you produce a file the operator will open (report, page, video, image), "
             f"write it under {artifact_dir}/ unless it belongs in a repository, and print "
             "a line: ARTIFACT: /absolute/path - one-line description. Never write such a "
