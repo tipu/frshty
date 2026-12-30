@@ -147,6 +147,26 @@ SECRET_RULE = (
     "a password, a key or a token, set the question header to `Secret`: the "
     "board then shows a masked field and stores the answer as [redacted]. "
 )
+BLOCKED_SITE_RULE = (
+    "When a website refuses your automated browser with a bot check, a CAPTCHA "
+    "or an access error, do not try to defeat the check, and do not stop at "
+    "that site. Get the same fact from another source: first the company that "
+    "sells or publishes the thing itself, then other sites that list it. When "
+    "the search needs a detail the objective does not give, such as a date, "
+    "pick a reasonable value and state it. A task that asks for the current "
+    "cost, price or availability of something needs a live result, also when "
+    "it asks for an estimate. General published ranges are not a live result, "
+    "so never finish such a task on them alone after a site refused you. Try "
+    "at least three different sites. When none gives a live result, ask the "
+    "operator with the AskUserQuestion tool: name each site you tried and "
+    "what it returned, give one link and the exact values to enter so that "
+    "the operator can read the result in their own browser, give your "
+    "estimate from published ranges, and offer to accept that estimate as the "
+    "answer. When you have no AskUserQuestion tool, write the same content as "
+    "your final message, make the question its last line, end that line with "
+    "a question mark, and write no checkpoint line. Do not print "
+    f"{DONE_MARKER} before the operator answers. "
+)
 TLDR_LONG_WORDS = 1200
 TLDR_RULE = (
     "Open every such document with a TL;DR section: put it first on the page, "
@@ -181,7 +201,7 @@ CONTINUE_PROMPT_TEMPLATE = (
     "their answer arrives as your next message, resume work from it. "
     "Use that same tool for anything only the operator can supply — a "
     "secret, a one-time code, an approval — not only for a decision. A "
-    "request written in prose does not reach the operator. " + SECRET_RULE +
+    "request written in prose does not reach the operator. " + SECRET_RULE + BLOCKED_SITE_RULE +
     "{correspondence}"
     "Write any report, summary or other prose document for the operator as a "
     "self-contained .html file, never as Markdown or plain text. " + TLDR_RULE +

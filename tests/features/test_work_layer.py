@@ -574,6 +574,27 @@ class TestIntake:
         assert work_store.SECRET_RULE in work_store.CONTINUE_PROMPT_TEMPLATE
         assert "python3 /app/scripts/secret.py <name>" in work_store.SECRET_RULE
 
+    def test_launch_and_continue_send_agents_past_a_blocked_site(self, tmp_path, monkeypatch):
+        from unittest.mock import patch, MagicMock
+        from services import work_artifacts
+        monkeypatch.setattr(work_artifacts, "root", lambda: tmp_path / "artifact-store")
+        reg = MagicMock()
+        reg.config = {"workspace": {"root": tmp_path}}
+        instances = MagicMock()
+        instances.get.return_value = reg
+        with patch("services.work_launch.runtime.instances", return_value=instances), \
+             patch("services.work_launch.terminal.launch_claude") as mock_launch, \
+             patch("services.work_launch.terminal.session_healthy", return_value={"alive": True, "agent_running": True}):
+            r = self._client().post("/api/work/intake", json={"text": "estimate the cost of a rental car"})
+        assert r.status_code == 200, r.text
+        assert work_store.BLOCKED_SITE_RULE in mock_launch.call_args.args[3]
+        assert work_store.BLOCKED_SITE_RULE in work_store.continue_prompt()
+        assert "AskUserQuestion" in work_store.BLOCKED_SITE_RULE
+        assert f"Do not print {work_store.DONE_MARKER} before the operator" in work_store.BLOCKED_SITE_RULE
+        asked = "Three sites refused.\nDo you accept the estimate of $870 as the answer?"
+        assert work_store._blocked_on_operator(asked)
+        assert not work_store._closes_on_checkpoint(asked)
+
     @pytest.mark.parametrize("job_key, asked", [("frshty", True), ("personal", False)])
     def test_intake_asks_for_a_live_check_only_where_it_runs(self, tmp_path, monkeypatch,
                                                              job_key, asked):
