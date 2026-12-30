@@ -153,22 +153,29 @@ class TestSweep:
 
 class TestPlaybook:
     def test_every_stage_runs_in_pipeline_order(self):
-        text = autopilot.ticket_playbook()
+        text = autopilot.ticket_playbook({})
         heads = re.findall(r"^## Stage \d+: (\S+)", text, re.MULTILINE)
         assert heads == ["new", "planning", "reviewing", "testing", "testing", "proving",
                          "pr_ready", "in_review"]
 
     def test_each_stage_carries_the_pipelines_own_prompt(self):
-        text = autopilot.ticket_playbook()
+        text = autopilot.ticket_playbook({})
         for prompt in (pipeline._TRI_REVIEW_PROMPT, pipeline._WRITE_TESTS_PROMPT,
                        pipeline._PROVE_PROMPT_TEMPLATE, SCOPE_DIRECTIVE,
                        pipeline._SCOPE_FIX_PROMPT, pipeline._PR_DESCRIPTIONS_SESSION_PROMPT):
             assert autopilot._fill(prompt) in text
 
     def test_no_pipeline_placeholder_is_left_unfilled(self):
-        text = autopilot.ticket_playbook()
+        text = autopilot.ticket_playbook({})
         assert re.findall(r"\{([a-z_]+)\}", text) == []
         assert "{{" not in text
+
+    def test_the_voices_follow_the_config(self):
+        both = "to yourself, to codex and to deepseek, each run"
+        assert autopilot.ticket_playbook({}).count(both) == 2
+        text = autopilot.ticket_playbook({"llm": {"deepseek": False}, "work": {"agy_review": True}})
+        assert "deepseek" not in text
+        assert text.count("to yourself, to codex and to agy, each run") == 2
 
     def test_the_ticket_resumes_from_the_stage_its_docs_record(self, tmp_path):
         docs = tmp_path / "tickets" / "ENG-1-thing" / "docs"
@@ -254,7 +261,7 @@ class TestTicketAsks:
 def test_both_briefs_carry_the_safety_rules():
     ask = _ask("ticket:ENG-1", "ticket")
     for brief in (autopilot.triage_brief(3, [_ask("pr:prepanware#5", "own_pr")]),
-                  autopilot.ticket_brief(3, ask)):
+                  autopilot.ticket_brief({}, 3, ask)):
         for rule in autopilot.SAFETY_RULES:
             assert rule in brief
         assert f"autopilot_note.py 3 " in brief
@@ -263,7 +270,7 @@ def test_both_briefs_carry_the_safety_rules():
 def test_the_briefs_name_no_service_and_defer_to_the_workspace_claude_md():
     ask = _ask("ticket:ENG-1", "ticket")
     for brief in (autopilot.triage_brief(3, [_ask("pr:prepanware#5", "own_pr")]),
-                  autopilot.ticket_brief(3, ask)):
+                  autopilot.ticket_brief({}, 3, ask)):
         assert "the workspace CLAUDE.md names" in brief
         for service in ("Linear", "GitHub", "Guidepost", "Jira", "Bitbucket"):
             assert service not in brief

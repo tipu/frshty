@@ -144,6 +144,13 @@ Feature: Launching, resuming and stopping an agent run on a task
       When the operator launches a claude task
       Then the brief sends the same question to agy as a third reviewer
 
+    Scenario: Deepseek leaves the brief when the board turns it off
+      Given the board config sets [llm] deepseek = false
+      And the board config sets [work] agy_review = true
+      When the operator launches a claude task
+      Then the brief does not name deepseek
+      And the brief sends the same question to agy as a second reviewer
+
     Scenario: The detail payload carries the launch command
       Given the run of work item 42 wrote its launch command file
       When the operator requests "/api/work/items/42/detail"

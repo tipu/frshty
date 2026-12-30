@@ -90,11 +90,13 @@ class TestCodexCommand:
         assert sent == []
 
 
-def _launch_prompt(tmp_path, monkeypatch, agent, work=None):
+def _launch_prompt(tmp_path, monkeypatch, agent, work=None, llm_config=None):
     """The launch context one work item hands its agent."""
     config = {"workspace": {"root": tmp_path}}
     if work is not None:
         config["work"] = work
+    if llm_config is not None:
+        config["llm"] = llm_config
     monkeypatch.setattr(work_launch, "personal_config", lambda: config)
     launcher = MagicMock()
     with patch("services.work_launch.terminal.launch_agent", launcher), \
@@ -237,6 +239,30 @@ class TestCodexLaunch:
                 assert f"Weigh the deepseek findings like the {other} findings" in prompt
                 assert f"Stop when {other} and deepseek report no high" in prompt
                 assert f"do not run {other} or deepseek," in prompt
+
+    def test_a_board_without_deepseek_reviews_with_agy(self, tmp_path, monkeypatch):
+        for agent, other in (("claude", "codex"), ("codex", "claude")):
+            prompt = _launch_prompt(tmp_path, monkeypatch, agent,
+                                    work={"agy_review": True, "agy_model": "gemini-4-hydrogen-xhigh"},
+                                    llm_config={"deepseek": False})
+            assert "deepseek" not in prompt.lower()
+            assert "opencode" not in prompt.lower()
+            shell = "`agy --dangerously-skip-permissions --model gemini-4-hydrogen-xhigh -p "
+            assert "send the same question to agy as a second reviewer: run " + shell in prompt
+            assert "add agy as one more voice beside the others: run " + shell in prompt
+            assert "Agy keeps no session between passes" in prompt
+            assert f"Stop when {other} and agy report no high" in prompt
+            assert f"do not run {other} or agy," in prompt
+
+    def test_a_board_without_extra_voices_reviews_with_the_other_model(self, tmp_path, monkeypatch):
+        for agent, other in (("claude", "codex"), ("codex", "claude")):
+            prompt = _launch_prompt(tmp_path, monkeypatch, agent, llm_config={"deepseek": False})
+            assert "deepseek" not in prompt.lower()
+            assert "agy" not in prompt
+            assert "confer with the boys" not in prompt
+            assert "with that file on stdin. Fix every finding you agree with." in prompt
+            assert f"Stop when {other} reports no high" in prompt
+            assert f"do not run {other}, and say so" in prompt
 
     def test_the_review_is_capped_at_four_passes(self, tmp_path, monkeypatch):
         for agent in ("claude", "codex"):

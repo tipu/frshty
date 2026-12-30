@@ -553,8 +553,8 @@ class TestIntake:
             r = client.post("/api/work/intake", json={"text": "confer with the boys on this plan"})
         assert r.status_code == 200, r.text
         context = mock_launch.call_args.args[3]
-        assert work_store.CONFER_RULE in context
-        assert "confer with the boys" in work_store.CONFER_RULE
+        assert work_store.confer_rule(reg.config) in context
+        assert "confer with the boys" in work_store.confer_rule(reg.config)
         assert "OPENCODE_DISABLE_CLAUDE_CODE=1 opencode run -m openrouter/deepseek/deepseek-v4.1-flash" in context
 
     def test_launch_and_continue_point_agents_at_the_secret_script(self, tmp_path, monkeypatch):

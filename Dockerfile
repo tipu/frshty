@@ -52,6 +52,9 @@ RUN if [ "$(dpkg --print-architecture)" = "amd64" ]; then python -m playwright i
     chmod -R a+rX /ms-playwright && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin && \
+    agy --version
+
 RUN groupadd -o -g "${HOST_GID}" frshty && \
     useradd -o -m -d "${HOST_HOME}" -s /bin/bash -u "${HOST_UID}" -g "${HOST_GID}" frshty && \
     install -d -o frshty -g frshty "${HOST_HOME}/.config" "${HOST_HOME}/.local" "${HOST_HOME}/.local/share" "${HOST_HOME}/.local/state" && \

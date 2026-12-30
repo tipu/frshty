@@ -455,26 +455,36 @@ def _cross_check_block(agent: str, config: dict, board_config: dict | None) -> s
     material cost 247 tokens, and the same question in a fresh session cost
     3165 tokens and could not answer it.
 
-    Deepseek reviews beside the other model on every pass. opencode prints no
+    Deepseek reviews beside the other model on every pass, unless the board
+    config sets [llm] deepseek = false. opencode prints no
     session id in its default output, so each deepseek pass is a fresh run
     and gets the full question, not only what changed.
 
     Agy reviews beside them on a board whose config sets [work] agy_review =
-    true, with the Neon model named explicitly so the operator's agy
-    settings do not pick it. Agy print mode prints no conversation id, so
+    true, with the model named explicitly so the operator's agy settings do
+    not pick it. Agy print mode prints no conversation id, so
     each agy pass is a fresh run like deepseek."""
     reviewer = _reviewer_cmd(agent, config)
     other = reviewer["other"]
-    agy = ((board_config or {}).get("work") or {}).get("agy_review") is True
-    fresh = "deepseek and agy" if agy else "deepseek"
-    keep = "keep" if agy else "keeps"
-    every = f"{other}, deepseek and agy" if agy else f"{other} and deepseek"
-    every_or = f"{other}, deepseek or agy" if agy else f"{other} or deepseek"
-    agy_run = (
-        "In the same pass, send the same question to agy as a third reviewer: run "
-        f"`{llm.AGY_SHELL} \"$(cat <question-file>)\" < /dev/null` from the "
-        "working directory. "
-    ) if agy else ""
+    extras = llm.extra_reviewers(board_config)
+    fresh = llm.join_names(list(extras))
+    keep = "keep" if len(extras) > 1 else "keeps"
+    every = llm.join_names([other, *extras])
+    every_or = llm.join_names([other, *extras], "or")
+    report = "report" if extras else "reports"
+    extra_runs = "".join(
+        f"In the same pass, send the same question to {name} as a {nth} reviewer: run "
+        f"`{shell} \"$(cat <question-file>)\" < /dev/null` from the working directory. "
+        + ("opencode waits for its standard input to close, so keep the redirect. "
+           if name == "deepseek" else "")
+        for nth, (name, shell) in zip(("second", "third"), extras.items())
+    )
+    if extras:
+        extra_runs += (
+            f"{fresh.capitalize()} {keep} no session between "
+            f"passes, so on a later pass give {fresh} the first question and what changed "
+            f"since. Weigh the {fresh} findings like the {other} findings. "
+        )
     return (
         f"If you changed code, double check the change with {other} before you "
         f"report the work done. Write your question to a file. Give {other} the claim "
@@ -486,20 +496,14 @@ def _cross_check_block(agent: str, config: dict, board_config: dict | None) -> s
         f"coverage suggestions. Tell {other} to give the severity and the concrete "
         f"failure case for each finding. Keep the session id of the {other} run: "
         f"{reviewer['id_hint']}. Run `{reviewer['first']}` from the "
-        "working directory with that file on stdin. In the same pass, send the same "
-        "question to deepseek as a second reviewer: run "
-        f"`{llm.DEEPSEEK_SHELL} \"$(cat <question-file>)\" < /dev/null` from "
-        "the working directory. opencode waits for its standard input to close, so "
-        f"keep the redirect. {agy_run}{fresh.capitalize()} {keep} no session between "
-        f"passes, so on a later pass give {fresh} the first question and what changed "
-        f"since. Weigh the {fresh} findings like the {other} findings. Fix every "
+        f"working directory with that file on stdin. {extra_runs}Fix every "
         "finding you agree with. "
         f"State every finding you rejected and the reason. Run {other} again when a "
         "high or critical finding is left that you did not reject, and run that pass "
         f"as `{reviewer['resume']}` with the session id of the first run, so {other} "
         "keeps the context of the earlier passes instead of reading the tree again. A "
         f"resumed session already holds the earlier passes, so give {other} only what "
-        f"changed since the pass before it. Stop when {every} report no "
+        f"changed since the pass before it. Stop when {every} {report} no "
         "high or critical defect, or when every finding still open is one you rejected with a "
         "stated reason. Run at most four passes in total. Stop at the fourth pass even "
         "when a finding is still open, and name that finding in your checkpoint. If "
@@ -1002,7 +1006,7 @@ def _start(item_id: int, plan: dict, slack: bool, brief: str) -> dict:
             "When you stop, state a one-line checkpoint that starts with `Checkpoint:`. "
             + work_store.PROGRESS_RULE + work_store.RUN_BUDGET_RULE
             + (work_store.LIVE_CHECK_RULE if live_check.enabled(config) else "")
-            + work_store.CONFER_RULE +
+            + work_store.confer_rule(config) +
             "When you hit a decision point, decide yourself by default: pick the "
             "most correct, cleanest, simplest option and keep going. Ask the "
             "operator only when you truly cannot decide — the choice is "

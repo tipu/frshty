@@ -49,6 +49,11 @@ Feature: Consensus scope review gate
         | PASS, FAIL                  | fail    |
         | FAIL                        | fail    |
 
+    Scenario: Deepseek has no vote when the config turns it off
+      Given the config sets [llm] deepseek = false
+      When scope_review runs
+      Then the voices are claude, codex and agy
+
     Scenario: A voice without a verdict line is dropped
       Given codex answers without a "SCOPE VERDICT:" line
       When the scope review counts the votes

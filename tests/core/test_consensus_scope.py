@@ -108,6 +108,18 @@ class TestRunScopeReview:
         assert prompt.startswith(deepseek_prompt.removesuffix(f"\n\n{TICKET_WORKSPACE_RULE}"))
         assert "CLAUDE.md" not in deepseek_prompt
 
+    def test_deepseek_has_no_vote_when_the_config_turns_it_off(self, tmp_path, scope_config):
+        slug = "PROJ-1-x"
+        scope_config["llm"] = {"deepseek": False}
+        wt = _make_worktree(tmp_path / "tickets" / slug / "r")
+        with patch("core.consensus_scope.get_repos", return_value=[{"name": "r", "path": wt}]), \
+             patch("core.consensus_scope.ticket_worktree_path", return_value=wt), \
+             patch("core.consensus_scope._fan_out",
+                   return_value=_fanout_result(agy="SCOPE VERDICT: PASS")) as fan_out, \
+             patch("core.consensus_scope.log"):
+            consensus_scope.run_scope_review(scope_config, tmp_path / "tickets" / slug, slug)
+        assert fan_out.call_args.kwargs["voices"] == ("claude", "codex", "agy")
+
     def test_all_pass(self, tmp_path, scope_config):
         (result, ticket_dir) = self._run(tmp_path, scope_config, _fanout_result(
             claude="review\nSCOPE VERDICT: PASS",

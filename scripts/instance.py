@@ -418,7 +418,7 @@ def mounts(config: dict, config_path: Path, root: Path) -> list[tuple[str, str, 
         if (HOME / name).is_dir():
             out.append((str(HOME / name), str(HOME / name), False))
     agy = HOME / ".local" / "bin" / "agy"
-    if agy.is_file():
+    if platform.system() == "Linux" and agy.is_file():
         out.append((str(agy), "/usr/local/bin/agy", True))
     opencode = HOME / ".opencode" / "bin" / "opencode"
     if opencode.is_file():
