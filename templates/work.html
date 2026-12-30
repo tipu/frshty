@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/static/frshty-v2.css">
 <link rel="stylesheet" href="/static/frshty-mobile.css">
 <style>
-.wintake { width: 100%; background: var(--ln-bg); border: 1px solid var(--ln-border-hi); border-radius: 6px; padding: 7px 10px; color: var(--ln-text); font-size: 12.5px; }
+.wintake { width: 100%; box-sizing: border-box; background: var(--ln-bg); border: 1px solid var(--ln-border-hi); border-radius: 6px; padding: 7px 10px; color: var(--ln-text); font-size: 12.5px; }
 .wdisk { display: block; }
 .wdisk summary { cursor: pointer; }
 .wdisk-list { width: 100%; margin: 8px 0; border-collapse: collapse; font-size: 12px; }
@@ -38,36 +38,26 @@
       <a class="ln-seg-btn" href="/threads">Threads</a>
       <a class="ln-seg-btn" :class="{ on: view === 'archive' }" href="/tasks?view=archive">Archive</a>
     </div>
-    <button class="ln-btn ln-btn-ghost" title="Filter view (not wired)">Filter</button>
-    <a class="ln-btn ln-btn-ghost" href="/tasks/design/1" title="try the three redesigns of this page">Redesigns</a>
+    <button class="ln-btn ln-btn-ghost" :aria-expanded="filterShown ? 'true' : 'false'"
+            title="filter by project, show snoozed tasks, show the disk and sign-in reports"
+            @click="filterOpen = !filterOpen">{{ filterLabel }}</button>
+    <input class="ln-input" v-model="searchText" @input="onSearch" placeholder="Search past tasks…" />
   </template>
 
   <div class="ln-small" style="color:var(--ln-red)" v-if="connError">{{ connError }}</div>
 
-  <div class="ln-hero">
+  <div class="ln-hero" v-if="view === 'archive'">
     <div>
-      <h1 class="ln-title">{{ view === 'archive' ? 'Archive' : 'Tasks' }}</h1>
-      <p class="ln-subtitle" v-if="view === 'archive'">
+      <h1 class="ln-title">Archive</h1>
+      <p class="ln-subtitle">
         Only the tasks that left the board. A completed task lands here when you archive it. A canceled task lands here the moment you cancel it.
       </p>
       <label class="ln-small ln-muted" style="display:flex;align-items:center;gap:6px;cursor:pointer"
-             v-if="view === 'archive'"
              title="the archive hides the canceled tasks until you ask for them">
         <input type="checkbox" v-model="showCanceled" @change="onShowCanceled" />
         Show canceled ({{ count('canceled') }})
       </label>
-      <p class="ln-subtitle" v-else>
-        Launch a standalone task. Group it into a thread only when the work grows past one run.
-      </p>
-      <label class="ln-small ln-muted" style="display:flex;align-items:center;gap:6px;cursor:pointer"
-             v-if="view !== 'archive'"
-             title="a snoozed task leaves the board until its snooze ends">
-        <input type="checkbox" v-model="showSnoozed" @change="onShowSnoozed" />
-        Show snoozed ({{ count('snoozed') }})
-      </label>
     </div>
-    <input class="ln-input" style="min-width:280px" v-model="searchText" @input="onSearch"
-           placeholder="Search past tasks…" />
   </div>
 
   <div class="ln-small ln-muted" v-if="!targetMeta.personalLoaded">
@@ -76,7 +66,26 @@
 
   <div class="ln-small" style="color:var(--ln-red)" v-for="(msg, key) in peerErrors" :key="key">{{ key }}: {{ msg }}</div>
 
-  <details class="ln-banner wdisk" :class="{ 'ln-banner-warn': d.high }" v-for="d in diskShown" :key="d.peer">
+  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center" v-if="filterShown">
+    <span class="ln-hint" v-if="filterProjects.length">project</span>
+    <span v-for="k in filterProjects" :key="k" class="ln-chipsel" :class="{ on: projectFilter.includes(k) }"
+          @click="toggleProjectFilter(k)">{{ k }}</span>
+    <button class="ln-link ln-small" v-if="projectFilter.length" @click="clearProjectFilter">clear</button>
+    <label class="ln-small ln-muted" style="display:flex;align-items:center;gap:6px;cursor:pointer"
+           v-if="view !== 'archive'"
+           title="a snoozed task leaves the board until its snooze ends">
+      <input type="checkbox" v-model="showSnoozed" @change="onShowSnoozed" />
+      Show snoozed ({{ count('snoozed') }})
+    </label>
+    <label class="ln-small ln-muted" style="display:flex;align-items:center;gap:6px;cursor:pointer"
+           v-if="view !== 'archive'"
+           title="a report with a problem always shows">
+      <input type="checkbox" v-model="showHealth" />
+      Show healthy disk and sign-in reports
+    </label>
+  </div>
+
+  <details class="ln-banner wdisk" :class="{ 'ln-banner-warn': d.high }" v-for="d in diskShown" :key="'disk-' + d.peer">
     <summary>
       <span class="ln-banner-icon" v-if="d.high">⚠</span>
       <b>Disk on {{ hostName(d.peer) }}:</b>
@@ -104,15 +113,15 @@
     <div class="ln-small ln-muted">Suggestions only. frshty deletes nothing from this list. Scanned {{ d.scanned_at }}.</div>
   </details>
 
-  <details class="ln-banner wdisk wauth" :class="{ 'ln-banner-warn': a.broken }" :open="a.broken > 0" v-for="a in authShown" :key="'auth-' + a.peer">
+  <details class="ln-banner wdisk wauth" :class="{ 'ln-banner-warn': a.broken }" v-for="a in authShown" :key="'auth-' + a.peer">
     <summary>
       <span class="ln-banner-icon" v-if="a.broken">⚠</span>
       <b>Sign-ins on {{ hostName(a.peer) }}:</b>
-      <span v-if="a.broken">{{ a.broken }} of {{ a.rows.length }} broken.</span>
-      <span v-else>all {{ a.rows.length }} work.</span>
+      <span v-if="a.broken">&nbsp;{{ a.brokenNames }} broken. Open this line for the fix.</span>
+      <span v-else>&nbsp;all {{ a.rows.length }} work.</span>
     </summary>
     <table class="wdisk-list">
-      <tr v-for="r in a.rows" :key="r.instance_key + '/' + r.integration">
+      <tr v-for="r in a.shown" :key="r.instance_key + '/' + r.integration">
         <td><b>{{ r.label }}</b> <span class="ln-muted">{{ r.instance_key }}</span></td>
         <td :style="r.state === 'broken' ? 'color:var(--ln-red)' : 'color:var(--ln-green)'">{{ r.state === 'broken' ? 'broken since ' + r.broken_since : 'ok' }}</td>
         <td class="ln-mono">{{ r.state === 'broken' ? r.last_error : 'last ok ' + (r.last_ok_at || '') }}</td>
@@ -124,44 +133,37 @@
     </table>
   </details>
 
-  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center" v-if="filterProjects.length">
-    <span class="ln-hint">project</span>
-    <span v-for="k in filterProjects" :key="k" class="ln-chipsel" :class="{ on: projectFilter.includes(k) }"
-          @click="toggleProjectFilter(k)">{{ k }}</span>
-    <button class="ln-link ln-small" v-if="projectFilter.length" @click="clearProjectFilter">clear</button>
-  </div>
-
   <form @submit.prevent="intake" class="ln-task-compose" v-if="view === 'board'">
     <div>
       <textarea class="ln-input ln-compose-text" rows="1" ref="intakeBox" v-model="intakeText"
                 :disabled="!targetMeta.personalLoaded || intakeBusy" @keydown.enter="onComposeEnter($event, intake)"
                 @input="grow($event.target)" @paste="onPaste(intakeTray, $event)"
-                placeholder="Describe an outcome, not a report (say 'get PR #123 merged', not 'PR stats'). Paste an image to attach it. Enter launches a run, Shift+Enter adds a line."></textarea>
+                @focus="composeOpen = true"
+                placeholder="Describe the outcome you want. Paste an image to attach it. Enter launches."></textarea>
       <paste-tray :tray="intakeTray"></paste-tray>
-      <div class="ln-task-compose-opts">
-        <span class="ln-chipsel" title="which agent CLI runs this task">agent:
+      <div class="ln-task-compose-opts" v-if="composeShown">
+        <span class="ln-chipsel" v-for="p in visibleProjects" :key="p.key" :title="p.root"
+              :class="{ on: intakeContexts.includes(p.key) }" @click="toggleContext(p.key)">{{ p.key }}</span>
+        <span class="ln-chipsel" v-if="moreOpen || intakeAgent !== targetMeta.agents[0]" title="which agent CLI runs this task">agent:
           <select v-model="intakeAgent" :disabled="!targetMeta.personalLoaded || intakeBusy">
             <option v-for="a in targetMeta.agents" :key="a" :value="a">{{ a }}</option>
           </select>
         </span>
-        <span class="ln-chipsel" v-for="p in visibleProjects" :key="p.key" :title="p.root"
-              :class="{ on: intakeContexts.includes(p.key) }" @click="toggleContext(p.key)">{{ p.key }}</span>
-        <span class="ln-chipsel" v-if="extraProjects.length" @click="moreOpen = !moreOpen">{{ moreOpen ? '− less' : '+ context' }}</span>
-        <span class="ln-chipsel" v-if="targetMeta.slackAvailable" :class="{ on: intakeSlack }"
+        <span class="ln-chipsel" v-if="targetMeta.slackAvailable && (moreOpen || intakeSlack)" :class="{ on: intakeSlack }"
               title="tell the run to read the slack_int capture archive for the selected project's org"
               @click="intakeSlack = !intakeSlack">slack_int</span>
-        <span class="ln-chipsel crit" :class="{ on: intakeCritical }"
+        <span class="ln-chipsel crit" v-if="moreOpen || intakeCritical" :class="{ on: intakeCritical }"
               title="mark this task critical; its card gets a gold border on the board"
               @click="intakeCritical = !intakeCritical">★ critical</span>
-        <span class="ln-chipsel" title="the repository this task gets its own worktree of. auto picks it when exactly one resolves. no worktree runs in the shared checkout.">worktree:
+        <span class="ln-chipsel" v-if="moreOpen || intakeRepo" title="the repository this task gets its own worktree of. auto picks it when exactly one resolves. no worktree runs in the shared checkout.">worktree:
           <select v-model="intakeRepo" :disabled="!targetMeta.personalLoaded || intakeBusy">
             <option value="">auto</option>
             <option v-for="r in intakeRepos" :key="r" :value="r">{{ r }}</option>
             <option value="__none__">no worktree</option>
           </select>
         </span>
+        <button type="button" class="ln-link" @click="moreOpen = !moreOpen">{{ moreOpen ? '− fewer options' : '+ options' }}</button>
         <span class="ln-hint" v-if="intakeBusy">launching…</span>
-        <span class="ln-hint" v-else>no thread — this task stands alone</span>
       </div>
     </div>
     <button type="submit" class="ln-btn ln-btn-primary"
@@ -170,28 +172,24 @@
   <div class="ln-small" style="color:var(--ln-amber)" v-if="$questionWarning(intakeText)">{{ $questionWarning(intakeText) }}</div>
   <div class="ln-small" style="color:var(--ln-red)" v-if="intakeError">{{ intakeError }}</div>
 
-  <div class="ln-board">
-    <div>
+  <div class="ln-board" :class="{ reading: openTask }">
+    <div style="min-width:0">
       <div class="ln-group" v-for="g in visibleGroups" :key="g" v-show="groups[g] && groups[g].length">
         <div class="ln-group-head">{{ label(g) }} <span class="ln-count-chip">{{ count(g) }}</span>
           <button class="ln-btn ln-btn-sm ln-btn-ghost" style="margin-left:auto"
                   v-if="g === 'done' && view === 'board' && !searchText.trim() && !projectFilter.length"
                   title="move every completed task to the archive" @click="archiveCompleted">Archive all</button>
         </div>
-        <article class="ln-task" :class="[g, { critical: it.critical }]" v-for="it in groups[g]" :key="rowKey(it)">
+        <article class="ln-task" :class="[g, { critical: it.critical }, { open: openKey === rowKey(it) }]" v-for="it in groups[g]" :key="rowKey(it)">
           <div class="ln-task-top">
             <div style="min-width:0">
-              <a class="ln-task-title" :href="taskHref(it)">{{ it.objective }}</a>
-              <div class="ln-task-note ln-task-note-warn" v-if="stopNote(it)" v-html="lkFor(it, stopNote(it))"></div>
+              <a class="ln-task-title" data-usage="task title" :href="taskHref(it)" @click="onTitle($event, it)">{{ it.objective }}</a>
+              <div class="ln-task-note ln-task-note-warn" v-if="stopNote(it) && !it.pending_question" v-html="lkFor(it, stopNote(it))"></div>
               <div class="ln-task-note" v-if="progressNote(it)"
                    title="the newest PROGRESS line this agent printed">{{ progressNote(it) }}</div>
             </div>
             <div class="ln-task-id">#{{ it.id }}</div>
           </div>
-          <textarea class="wintake" rows="3" style="margin-top:8px; resize:vertical" v-if="g === 'proposed'"
-                    :value="propText[rowKey(it)] ?? it.objective" :disabled="approveBusy[rowKey(it)]"
-                    @input="propText[rowKey(it)] = $event.target.value"
-                    title="edit the objective before you approve it; the agent starts on this text"></textarea>
           <div class="ln-task-foot">
             <span class="ln-pill" :class="statePill(g, it)">{{ stateText(g, it) }}</span>
             <span class="ln-pill ln-pill-gold" v-if="it.critical" title="you marked this task critical">★ Critical</span>
@@ -208,15 +206,9 @@
             <span v-if="it.last_provider">· {{ it.last_provider }}</span>
             <span class="ln-tag" v-for="p in projectsOf(it)" :key="p">{{ p }}</span>
             <span class="ln-right">
-              <button class="ln-btn ln-btn-sm ln-btn-ghost" v-if="it.summary"
-                      @click="sumOpen[rowKey(it)] = !sumOpen[rowKey(it)]">{{ sumOpen[rowKey(it)] ? 'Summary ▾' : 'Summary ▸' }}</button>
-              <a class="ln-btn ln-btn-sm ln-btn-ghost" v-if="it.summary" :href="taskHref(it, '/summary')" target="_blank">↗</a>
               <template v-if="g === 'proposed'">
-                <button class="ln-btn ln-btn-sm ln-btn-primary" :disabled="approveBusy[rowKey(it)]"
+                <button class="ln-btn ln-btn-sm ln-btn-primary" v-if="openKey !== rowKey(it)" :disabled="approveBusy[rowKey(it)]"
                         title="start an agent on this proposal" @click="approve(it)">Approve &amp; launch</button>
-                <button class="ln-btn ln-btn-sm ln-btn-ghost" :disabled="explainBusy[rowKey(it)]"
-                        title="break down in plain words why frshty proposed this and what the run does"
-                        @click="explain(it)">{{ explainBusy[rowKey(it)] ? 'Explaining…' : (explainText[rowKey(it)] ? 'Explain ▾' : 'Explain ▸') }}</button>
                 <button class="ln-btn ln-btn-sm ln-btn-ghost"
                         title="frshty was wrong; file it without running it" @click="act(it, 'decline')">Decline</button>
               </template>
@@ -226,8 +218,6 @@
                 <button class="ln-btn ln-btn-sm ln-btn-ghost"
                         title="launch the next run from this one; it keeps this task's projects and agent"
                         @click="toggleFollowup(it)">{{ fupOpen[rowKey(it)] ? 'Follow up ▾' : 'Follow up ▸' }}</button>
-                <button class="ln-btn ln-btn-sm ln-btn-ghost"
-                        title="the work is not finished; send it back" @click="act(it, 'reopen')">Reopen</button>
               </template>
               <template v-else-if="g === 'done'">
                 <button class="ln-btn ln-btn-sm ln-btn-ghost"
@@ -237,15 +227,29 @@
                         @click="act(it, 'unarchive')">Unarchive</button>
                 <button class="ln-btn ln-btn-sm ln-btn-ghost" v-else
                         title="take this completed task off the board" @click="act(it, 'archive')">Archive</button>
-                <button class="ln-btn ln-btn-sm ln-btn-ghost" @click="act(it, 'reopen')">Reopen</button>
               </template>
               <template v-else-if="g === 'canceled'">
                 <button class="ln-btn ln-btn-sm ln-btn-ghost"
                         title="put it back on the board; the agent does not start again by itself"
                         @click="act(it, 'reopen')">Reopen</button>
               </template>
-              <template v-else>
-                <button class="ln-btn ln-btn-sm ln-btn-ghost" v-if="it.last_tmux_key" @click="openTerminal(it)">Terminal</button>
+              <button class="ln-btn ln-btn-sm ln-btn-ghost" v-else-if="it.last_tmux_key" @click="openTerminal(it)">Terminal</button>
+              <button class="ln-btn ln-btn-sm ln-btn-ghost" aria-label="More actions" title="more actions"
+                      :aria-expanded="rowMore[rowKey(it)] ? 'true' : 'false'"
+                      @click="rowMore[rowKey(it)] = !rowMore[rowKey(it)]">⋯</button>
+            </span>
+          </div>
+          <div class="ln-task-foot" v-if="rowMore[rowKey(it)]">
+            <span class="ln-right">
+              <button class="ln-btn ln-btn-sm ln-btn-ghost" v-if="it.summary"
+                      @click="sumOpen[rowKey(it)] = !sumOpen[rowKey(it)]">{{ sumOpen[rowKey(it)] ? 'Summary ▾' : 'Summary ▸' }}</button>
+              <a class="ln-btn ln-btn-sm ln-btn-ghost" v-if="it.summary" :href="taskHref(it, '/summary')" target="_blank">Summary page ↗</a>
+              <button class="ln-btn ln-btn-sm ln-btn-ghost" v-if="g === 'proposed'" :disabled="explainBusy[rowKey(it)]"
+                      title="break down in plain words why frshty proposed this and what the run does"
+                      @click="explain(it)">{{ explainBusy[rowKey(it)] ? 'Explaining…' : (explainText[rowKey(it)] ? 'Explain ▾' : 'Explain ▸') }}</button>
+              <button class="ln-btn ln-btn-sm ln-btn-ghost" v-if="['needs_ack', 'done', 'failed_stale', 'waiting_external'].includes(g)"
+                      title="the work is not finished; send it back" @click="act(it, 'reopen')">Reopen</button>
+              <template v-if="isLive(g)">
                 <button class="ln-btn ln-btn-sm ln-btn-ghost" @click="act(it, 'done')">Done</button>
                 <button class="ln-btn ln-btn-sm ln-btn-ghost" v-if="it.board_snoozed"
                         title="put this task back on the board now" @click="act(it, 'unsnooze')">Unsnooze</button>
@@ -254,8 +258,6 @@
                 <button class="ln-btn ln-btn-sm ln-btn-ghost"
                         title="stop this task and kill the terminal its agent runs in"
                         @click="cancel(it)">Cancel</button>
-                <button class="ln-btn ln-btn-sm ln-btn-ghost" v-if="g === 'failed_stale' || g === 'waiting_external'"
-                        @click="act(it, 'reopen')">Reopen</button>
                 <button class="ln-btn ln-btn-sm ln-btn-ghost"
                         @click="act(it, it.autocontinue ? 'autocontinue_off' : 'autocontinue_on')">
                   auto {{ it.autocontinue ? 'on' : 'off' }} ({{ it.continues_used }}/{{ it.continue_cap }})
@@ -264,7 +266,6 @@
               <button class="ln-btn ln-btn-sm ln-btn-ghost"
                       :title="it.critical ? 'drop the critical mark' : 'mark this task critical'"
                       @click="act(it, it.critical ? 'critical_off' : 'critical_on')">{{ it.critical ? '★ critical' : '☆ critical' }}</button>
-              <a class="ln-btn ln-btn-sm" :href="taskHref(it)">Open task</a>
             </span>
           </div>
           <div class="wsum" v-if="it.summary && sumOpen[rowKey(it)]" v-html="lkFor(it, it.summary)"></div>
@@ -301,7 +302,16 @@
       <div class="ln-small ln-muted" v-else-if="view === 'board' && total === 0">{{ (searchText.trim() || projectFilter.length) ? "No matches." : "No tasks yet." }}</div>
     </div>
 
-    <aside style="display:flex;flex-direction:column;gap:12px">
+    <section class="ln-pane" v-if="openTask" aria-label="Task">
+      <div class="ln-pane-bar">
+        <span class="ln-mono">{{ openTask.peer ? openTask.peer + ' ' : '' }}#{{ openTask.id }}</span>
+        <span class="ln-grow"></span>
+        <a class="ln-btn ln-btn-sm ln-btn-ghost" :href="taskHref(openTask)">Full page ↗</a>
+        <button class="ln-btn ln-btn-sm ln-btn-ghost" @click="closePane">Close ✕</button>
+      </div>
+      <iframe ref="pane" :key="openKey" :src="paneSrc" :title="'Task #' + openTask.id"></iframe>
+    </section>
+    <aside style="display:flex;flex-direction:column;gap:12px" v-else>
       <div class="ln-card">
         <div class="ln-card-head">Todo</div>
         <div class="ln-todo-row" v-for="t in todos" :key="t.id">
@@ -341,13 +351,8 @@
           </div>
         </div>
         <div class="ln-card-body ln-small ln-muted" v-if="!activeThreads.length">
-          No threads yet. A thread appears when a task launches a follow-up task.
+          No thread has open work.
         </div>
-      </div>
-      <div class="ln-note">
-        <strong>One rail item, two views.</strong> Threads are a lens on the same tasks, so they
-        live behind the Board / Threads control in the topbar. The rail stays flat and Tasks
-        stays lit on every thread page.
       </div>
     </aside>
   </div>
@@ -367,6 +372,7 @@ const STATE_TEXT = {
   canceled: "⊘ Canceled",
 };
 const DECLINED_REASON = "Proposal declined";
+const FILED_ACTIONS = ["ack", "archive", "unarchive", "decline", "cancel"];
 frshtyApp({
   data() {
     return {
@@ -374,20 +380,22 @@ frshtyApp({
       view: new URLSearchParams(location.search).get("view") === "archive" ? "archive" : "board",
       groups: { proposed: [], needs_ack: [], needs_you: [], agent_working: [], waiting_external: [], failed_stale: [], canceled: [], done: [] },
       localMeta: null, intakeText: "", intakeError: "", intakeBusy: false,
-      intakeContexts: [], intakeSlack: false, moreOpen: false,
+      intakeContexts: [], intakeSlack: false, moreOpen: false, composeOpen: false,
       intakeCritical: false,
       intakeRepo: "",
       intakeTray: PasteImages.tray(), fupTray: {},
       intakeAgent: localStorage.getItem("workAgent") || "claude",
       diskReports: {}, authReports: {},
-      connError: "", replyText: {}, sumOpen: {}, approveBusy: {}, propText: {}, explainText: {}, explainBusy: {}, linkmap: null, threads: [], todos: [], todoText: "", todoError: "", favorites: [], favoritesError: "",
+      connError: "", replyText: {}, sumOpen: {}, approveBusy: {}, explainText: {}, explainBusy: {}, linkmap: null, threads: [], todos: [], todoText: "", todoError: "", favorites: [], favoritesError: "",
       fupOpen: {}, fupText: {}, fupBusy: {}, fupError: {}, fupLaunched: {},
       peers: [], peerMeta: {}, peerErrors: {}, peerLinkmaps: {},
       searchText: "", projectFilter: JSON.parse(localStorage.getItem("workProjectFilter") || "[]"),
       showCanceled: localStorage.getItem("archiveShowCanceled") === "1",
       showSnoozed: localStorage.getItem("workShowSnoozed") === "1",
+      filterOpen: false, showHealth: false, rowMore: {},
+      openTask: null, loaded: false,
       donePage: 1, donePages: 1, counts: {},
-      groupOrder: ["proposed", "needs_ack", "agent_working", "needs_you", "waiting_external", "failed_stale", "canceled", "done"],
+      groupOrder: ["needs_you", "needs_ack", "proposed", "failed_stale", "agent_working", "waiting_external", "canceled", "done"],
       labels: { proposed: "Proposed — needs your approval", needs_ack: "Needs acknowledgement", needs_you: "Needs you", agent_working: "Agent working", waiting_external: "Waiting external", failed_stale: "Failed or stale", canceled: "Canceled", done: "Completed" },
     };
   },
@@ -395,13 +403,34 @@ frshtyApp({
     diskShown() {
       if (this.view !== "board") return [];
       return this.hosts().map(h => this.diskReports[h])
-        .filter(d => d && (d.high || (d.suggestions || []).length));
+        .filter(d => d && (d.high || (this.showHealth && (d.suggestions || []).length)));
     },
     authShown() {
       if (this.view !== "board") return [];
       return this.hosts().map(h => this.authReports[h])
         .filter(a => a && a.rows.length)
-        .map(a => Object.assign({}, a, { broken: a.rows.filter(r => r.state === "broken").length }));
+        .map(a => {
+          const broken = a.rows.filter(r => r.state === "broken");
+          return Object.assign({}, a, { broken: broken.length, brokenNames: broken.map(r => r.label).join(", "), shown: this.showHealth ? a.rows : broken });
+        })
+        .filter(a => a.broken || this.showHealth);
+    },
+    filterShown() {
+      return this.filterOpen || this.projectFilter.length > 0 || this.showSnoozed;
+    },
+    filterLabel() {
+      const snoozed = this.view === "archive" ? 0 : this.count("snoozed");
+      return snoozed ? "Filter · " + snoozed + " snoozed" : "Filter";
+    },
+    composeShown() {
+      return this.composeOpen || !this.targetMeta.personalLoaded || this.intakeAgent !== this.targetMeta.agents[0] || !!this.intakeText || this.intakeContexts.length > 0;
+    },
+    openKey() {
+      return this.openTask ? this.rowKey(this.openTask) : "";
+    },
+    paneSrc() {
+      const href = this.taskHref(this.openTask);
+      return href + (href.includes("?") ? "&" : "?") + "embed=1";
     },
     visibleGroups() {
       if (this.view !== "archive") return this.groupOrder;
@@ -418,7 +447,8 @@ frshtyApp({
       return this.view === "archive" ? ["Work", "Tasks", "Archive"] : ["Work", "Tasks"];
     },
     activeThreads() {
-      return this.threads.slice(0, 6);
+      const open = ["needs_you", "needs_ack", "proposed", "agent_working", "waiting_external", "failed_stale"];
+      return this.threads.filter(t => open.some(g => (t.counts || {})[g])).slice(0, 6);
     },
     projectMaps() {
       const maps = {};
@@ -630,6 +660,58 @@ frshtyApp({
     openThread(rootId, peer) { window.location.href = this.threadHref(rootId, peer); },
     threadHref(rootId, peer) {
       return "/threads/" + rootId + (peer ? "?peer=" + encodeURIComponent(peer) : "");
+    },
+    isLive(g) {
+      return !["proposed", "needs_ack", "done", "canceled"].includes(g);
+    },
+    onTitle(e, it) {
+      if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (!window.matchMedia("(min-width: 1100px)").matches) return;
+      e.preventDefault();
+      this.openPane(it);
+    },
+    openPane(it) {
+      this.openTask = { id: it.id, peer: it.peer || "" };
+      this.rememberPane();
+      this.$nextTick(() => {
+        const row = document.querySelector(".ln-task.open");
+        if (row) row.scrollIntoView({ block: "nearest" });
+      });
+    },
+    closePane() {
+      this.openTask = null;
+      this.rememberPane();
+    },
+    rememberPane() {
+      const url = new URL(location.href);
+      url.searchParams.delete("open");
+      if (this.openTask) url.searchParams.set("open", (this.openTask.peer ? this.openTask.peer + ":" : "") + this.openTask.id);
+      history.replaceState(history.state, "", url);
+    },
+    restorePane() {
+      const m = (new URLSearchParams(location.search).get("open") || "").match(/^(?:(.+):)?(\d+)$/);
+      if (m && window.matchMedia("(min-width: 1100px)").matches) this.openTask = { id: Number(m[2]), peer: m[1] || "" };
+    },
+    queueRows() {
+      return ["needs_you", "needs_ack", "proposed"].flatMap(g => this.groups[g] || []);
+    },
+    advancePane(it) {
+      if (this.openKey !== this.rowKey(it)) return;
+      const queue = this.queueRows();
+      const at = queue.findIndex(x => this.rowKey(x) === this.openKey);
+      const next = queue[at + 1] || (at > 0 ? queue[at - 1] : null);
+      if (next) this.openPane(next);
+      else this.closePane();
+    },
+    onPaneMessage(e) {
+      if (e.origin !== location.origin || !this.$refs.pane || e.source !== this.$refs.pane.contentWindow) return;
+      const m = e.data || {};
+      if (!m.frshtyTask) return;
+      const it = { id: m.id, peer: m.peer || "" };
+      if (m.frshtyTask === "open") this.openPane(it);
+      if (m.frshtyTask === "filed") { this.advancePane(it); this.dropRow(it); }
+      this.refresh();
+      this.loadThreads();
     },
     async loadConfig() {
       try {
@@ -844,6 +926,10 @@ frshtyApp({
       this.counts = counts;
       this.donePages = donePages;
       this.donePage = Math.min(wantPage, donePages);
+      if (!this.loaded) {
+        this.loaded = true;
+        this.restorePane();
+      }
       this.syncIntake();
       const known = new Set(this.filterProjects);
       const kept = this.projectFilter.filter(k => known.has(k));
@@ -857,9 +943,9 @@ frshtyApp({
       return String(it.completed_at || it.updated_at || "");
     },
     onComposeEnter(e, submit) {
-      if (e.isComposing || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.isComposing || e.keyCode === 229 || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
       e.preventDefault();
-      submit();
+      if (!e.repeat) submit();
     },
     grow(el) {
       if (!el) return;
@@ -919,11 +1005,10 @@ frshtyApp({
       try {
         const r = await fetch(this.apiUrl(it.peer, `/api/work/items/${it.id}/approve`), {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ agent: this.intakeAgent, objective: this.propText[key] ?? it.objective }),
+          body: JSON.stringify({ agent: this.intakeAgent, objective: it.objective }),
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) this.connError = d.error || ("approve failed HTTP " + r.status);
-        else delete this.propText[key];
       } catch (e) {
         this.connError = "approve failed: " + e.message;
       } finally {
@@ -939,7 +1024,7 @@ frshtyApp({
           body: JSON.stringify({ action, until }),
         });
         if (!r.ok) { const d = await r.json(); this.connError = d.error || ("action failed HTTP " + r.status); }
-        else if (action === "archive" || action === "unarchive") this.dropRow(it);
+        else if (FILED_ACTIONS.includes(action)) { this.advancePane(it); this.dropRow(it); }
       } catch (e) {
         this.connError = "action failed: " + e.message;
       }
@@ -1069,6 +1154,7 @@ frshtyApp({
     this._fupBoxes = {};
     const b = document.getElementById("boot-error");
     if (b) b.remove();
+    window.addEventListener("message", e => this.onPaneMessage(e));
     Promise.all([this.loadConfig(), this.loadPeers()]).then(() => {
       this.loadLinkmap(); this.refresh(); this.loadThreads(); this.loadTodos(); this.loadFavorites(); this.loadDisk(); this.loadAuth();
       setInterval(() => this.loadDisk(), 600000);

@@ -80,6 +80,31 @@ def listen(x11_dir):
 
 
 @pytest.fixture()
+def no_tasks(tmp_path, monkeypatch):
+    """An empty cookie directory and process table, so no display is a task
+    watcher."""
+    monkeypatch.setattr(vnc, "XAUTH_DIR", tmp_path / "no-cookies")
+    monkeypatch.setattr(vnc, "PROC_DIR", tmp_path / "no-proc")
+
+
+def _fake_process(proc_dir: Path, pid: str, argv: list[bytes], sockets: list[socket.socket]):
+    """A /proc entry for `pid` that runs `argv` and holds `sockets`."""
+    (proc_dir / pid / "fd").mkdir(parents=True)
+    (proc_dir / pid / "cmdline").write_bytes(b"\0".join(argv) + b"\0")
+    for i, sock in enumerate(sockets):
+        os.symlink(f"socket:[{os.fstat(sock.fileno()).st_ino}]", proc_dir / pid / "fd" / str(i + 3))
+
+
+@pytest.fixture()
+def shows_windows(monkeypatch, no_tasks):
+    """Every listed display accepts a client without a cookie and shows a
+    window, so the API test sees the list of displays as it is."""
+    monkeypatch.setattr(vnc, "_accepted_auth", lambda display, extra: (None, None))
+    monkeypatch.setattr(vnc, "has_viewable_window", lambda display, cookie: True)
+    monkeypatch.setattr(vnc, "x11vnc_greets", lambda display, auth: True)
+
+
+@pytest.fixture()
 def client():
     app = FastAPI()
     app.include_router(web_vnc.router)
@@ -201,13 +226,13 @@ class TestDisplays:
         listen_abstract(4)
         assert vnc.displays([_cookie_file(tmp_path / "xauth", b"c", b"4")]) == [":4"]
 
-    def test_the_api_reports_displays_and_x11vnc(self, listen, client, monkeypatch):
+    def test_the_api_reports_displays_and_x11vnc(self, listen, client, shows_windows, monkeypatch):
         listen("X3")
         monkeypatch.setattr(vnc, "x11vnc_bin", lambda: None)
         assert client.get("/api/vnc/displays").json() == {"displays": [":3"], "x11vnc": False}
 
     def test_the_api_lists_the_host_displays_of_the_state_dir(
-            self, listen_abstract, client, monkeypatch, tmp_path):
+            self, listen_abstract, client, shows_windows, monkeypatch, tmp_path):
         listen_abstract(64)
         listen_abstract(73)
         (tmp_path / "state" / "app").mkdir(parents=True)
@@ -392,3 +417,160 @@ class TestFindAuth:
         with client.websocket_connect("/ws/vnc/:5") as ws:
             _greeting_then_close(ws)
         assert seen and seen[0][seen[0].index("-auth") + 1] == "/auth/file"
+
+
+def _map_window(display: str, cookie: bytes, mapped: bool = True, x: int = 0, y: int = 0,
+                input_only: bool = False) -> socket.socket:
+    """A client of `display` that created a top-level window at x, y and
+    mapped it when `mapped` is set. The window lives until the socket closes."""
+    sock, setup = vnc._open_x(display, cookie)
+    base = struct.unpack_from("<I", setup, 4)[0]
+    vendor_len = struct.unpack_from("<H", setup, 16)[0]
+    root = struct.unpack_from("<I", setup, 32 + len(vnc._pad(b"\0" * vendor_len)) + 8 * setup[21])[0]
+    window = base | 1
+    sock.sendall(struct.pack("<BBHIIhhHHHHII", 1, 0, 8, window, root, x, y, 10, 10, 0,
+                             2 if input_only else 1, 0, 0))
+    if mapped:
+        sock.sendall(struct.pack("<BBHI", 8, 0, 2, window))
+    sock.sendall(struct.pack("<BBH", 43, 0, 1))
+    assert vnc._reply(sock) is not None
+    return sock
+
+
+@pytest.fixture()
+def only(monkeypatch):
+    """Limit the candidate displays to `display`, so a test never connects
+    to the other X servers of the machine."""
+    def limit(display):
+        monkeypatch.setattr(vnc, "displays", lambda auth_files=(): [display])
+    return limit
+
+
+class TestViewableDisplays:
+    def test_an_empty_screen_has_no_viewable_window(self, xvfb):
+        display, _, good = xvfb
+        assert vnc.has_viewable_window(display, vnc._read_cookie(good)) is False
+
+    @pytest.mark.parametrize("kwargs,expected", [
+        ({}, True),
+        ({"mapped": False}, False),
+        ({"input_only": True}, False),
+        ({"x": 64, "y": 0}, False),
+        ({"x": -10, "y": -10}, False),
+        ({"x": 60, "y": 60}, True),
+    ])
+    def test_only_a_mapped_input_output_window_on_the_screen_is_viewable(self, xvfb, kwargs, expected):
+        display, _, good = xvfb
+        cookie = vnc._read_cookie(good)
+        sock = _map_window(display, cookie, **kwargs)
+        try:
+            assert vnc.has_viewable_window(display, cookie) is expected
+        finally:
+            sock.close()
+
+    def test_a_wrong_cookie_sees_no_window(self, xvfb):
+        display, _, good = xvfb
+        sock = _map_window(display, vnc._read_cookie(good))
+        try:
+            assert vnc.has_viewable_window(display, secrets.token_bytes(16)) is False
+        finally:
+            sock.close()
+
+    def test_x11vnc_greets_only_with_a_file_it_can_use(self, xvfb, tmp_path):
+        if vnc.x11vnc_bin() is None:
+            pytest.skip("x11vnc is not installed")
+        display, _, good = xvfb
+        wrong = _cookie_file(tmp_path / "wrong", secrets.token_bytes(16))
+        assert vnc.x11vnc_greets(display, str(good)) is True
+        assert vnc.x11vnc_greets(display, str(wrong)) is False
+
+    def test_a_display_with_a_window_and_a_known_cookie_is_listed(
+            self, xvfb, monkeypatch, no_tasks, only):
+        if vnc.x11vnc_bin() is None:
+            pytest.skip("x11vnc is not installed")
+        display, auth_dir, good = xvfb
+        monkeypatch.setattr(vnc, "XAUTH_DIR", auth_dir)
+        only(display)
+        sock = _map_window(display, vnc._read_cookie(good))
+        try:
+            assert vnc.viewable_displays() == [display]
+        finally:
+            sock.close()
+
+    def test_a_display_with_no_window_is_not_listed(self, xvfb, monkeypatch, no_tasks, only):
+        display, auth_dir, _ = xvfb
+        monkeypatch.setattr(vnc, "XAUTH_DIR", auth_dir)
+        monkeypatch.setattr(vnc, "x11vnc_greets", lambda display, auth: True)
+        only(display)
+        assert vnc.viewable_displays() == []
+
+    def test_a_display_that_accepts_no_known_cookie_is_not_listed(
+            self, xvfb, monkeypatch, tmp_path, no_tasks, only):
+        display, _, good = xvfb
+        other = tmp_path / "other"
+        other.mkdir()
+        _cookie_file(other / "wrong", secrets.token_bytes(16))
+        monkeypatch.setattr(vnc, "XAUTH_DIR", other)
+        monkeypatch.setattr(vnc, "x11vnc_greets", lambda display, auth: True)
+        only(display)
+        sock = _map_window(display, vnc._read_cookie(good))
+        try:
+            assert vnc.viewable_displays() == []
+            assert vnc.viewable_displays([good]) == [display]
+        finally:
+            sock.close()
+
+    def test_a_display_x11vnc_cannot_open_is_not_listed(self, listen, shows_windows, monkeypatch):
+        listen("X3")
+        listen("X5")
+        monkeypatch.setattr(vnc, "x11vnc_greets", lambda display, auth: display == ":5")
+        assert vnc.viewable_displays() == [":5"]
+
+    def test_a_task_watcher_is_not_listed_and_not_connected_to(
+            self, listen, listen_abstract, shows_windows, tmp_path, monkeypatch):
+        watcher = listen("X6")
+        watcher_abstract = listen_abstract(6)
+        xvfb_sock = listen("X7")
+        _fake_process(tmp_path / "proc", "4242", [b"/usr/bin/python", b"/app/scripts/task_display.py", b"sh"],
+                      [watcher, watcher_abstract])
+        _fake_process(tmp_path / "proc", "4243", [b"/usr/bin/Xvfb", b"-displayfd", b"9"], [xvfb_sock])
+        monkeypatch.setattr(vnc, "PROC_DIR", tmp_path / "proc")
+        assert vnc._task_display_numbers() == {6}
+        assert vnc.viewable_displays() == [":7"]
+        for sock in (watcher, watcher_abstract):
+            sock.setblocking(False)
+            with pytest.raises(BlockingIOError):
+                sock.accept()
+
+    def test_task_display_numbers_skip_odd_processes(self, listen, tmp_path, monkeypatch):
+        sock = listen("X8")
+        proc = tmp_path / "proc"
+        _fake_process(proc, "11", [b"python", b"task_display.py"], [sock])
+        (proc / "11" / "fd" / "9").symlink_to("/dev/null")
+        (proc / "11" / "fd" / "10").symlink_to("socket:[999999999]")
+        (proc / "12").mkdir()
+        (proc / "self").mkdir()
+        monkeypatch.setattr(vnc, "PROC_DIR", proc)
+        assert vnc._task_display_numbers() == {8}
+        monkeypatch.setattr(vnc, "PROC_NET_UNIX", str(tmp_path / "absent"))
+        assert vnc._task_display_numbers() is None
+
+    def test_a_watcher_started_with_interpreter_flags_is_found(self, listen, tmp_path, monkeypatch):
+        sock = listen("X8")
+        _fake_process(tmp_path / "proc", "11", [b"python", b"-u", b"-X", b"dev", b"/app/scripts/task_display.py"],
+                      [sock])
+        monkeypatch.setattr(vnc, "PROC_DIR", tmp_path / "proc")
+        assert vnc._task_display_numbers() == {8}
+
+    def test_an_unreadable_socket_table_lists_no_display(self, listen, shows_windows, tmp_path, monkeypatch):
+        listen("X5")
+        monkeypatch.setattr(vnc, "PROC_NET_UNIX", str(tmp_path / "absent"))
+        assert vnc.displays() == [":5"]
+        assert vnc.viewable_displays() == []
+
+    def test_an_unreadable_cookie_dir_is_skipped(self, xvfb, tmp_path, monkeypatch):
+        display, _, good = xvfb
+        monkeypatch.setattr(vnc, "XAUTH_DIR", tmp_path / "missing")
+        assert vnc._accepted_auth(display, [good]) == (str(good), vnc._read_cookie(good))
+        monkeypatch.setattr(vnc, "XAUTH_DIR", good)
+        assert vnc._accepted_auth(display, [good]) == (str(good), vnc._read_cookie(good))

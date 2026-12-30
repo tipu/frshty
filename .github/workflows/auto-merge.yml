@@ -1,0 +1,76 @@
+name: Auto-merge
+
+# Merge a pull request into main when its Tests run passes. GitHub runs this
+# file from main, so a pull request cannot change the rules for itself. Only a
+# pull request that the repository owner opened, from a branch of this
+# repository, is merged. A draft, a fork and a pull request of another account
+# wait for a person, and so does one that changes a workflow file, because the
+# token of this job may not write workflow files.
+#
+# The tests must have run on a head that holds the current main. When main has
+# moved, this job merges main into the branch and starts Tests again, and the
+# run that follows comes back here. The merge commit takes the tree that was
+# tested, and GitHub refuses it when main moved in the meantime, so two pull
+# requests that merge at the same moment cannot put an untested tree on main.
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    if: >-
+      contains(fromJSON('["pull_request", "workflow_dispatch"]'), github.event.workflow_run.event) &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          eligible() {
+            gh pr list --head "$BRANCH" --base main --state open \
+              --json number,author,isDraft,isCrossRepository,headRefOid \
+              | jq -r --arg owner "$OWNER" --arg sha "$SHA" '.[]
+                  | select(.author.login == $owner and .headRefOid == $sha
+                           and (.isDraft or .isCrossRepository | not)) | .number'
+          }
+          number="$(eligible)"
+          if [ -z "$number" ]; then
+            echo "No open pull request of $OWNER has $SHA as its head; nothing to merge."
+            exit 0
+          fi
+          title="$(gh pr view "$number" --json title --jq .title)"
+          main="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+          if [ "$(gh api "repos/$GH_REPO/compare/$main...$SHA" --jq .behind_by)" = 0 ]; then
+            tree="$(gh api "repos/$GH_REPO/git/commits/$SHA" --jq .tree.sha)"
+            merge="$(gh api "repos/$GH_REPO/git/commits" -f message="$title (#$number)" -f tree="$tree" \
+              -f "parents[]=$main" -f "parents[]=$SHA" --jq .sha)"
+            still="$(eligible)"
+            [ "$still" = "$number" ] || { echo "Pull request $number changed; not merged."; exit 0; }
+            if gh api -X PATCH "repos/$GH_REPO/git/refs/heads/main" -f sha="$merge" -F force=false >/dev/null; then
+              echo "Merged pull request $number as $merge."
+              exit 0
+            fi
+            now="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+            [ "$now" != "$main" ] || { echo "GitHub refused the merge of pull request $number" >&2; exit 1; }
+          fi
+          gh api -X PUT "repos/$GH_REPO/pulls/$number/update-branch" -f expected_head_sha="$SHA" >/dev/null
+          for _ in $(seq 30); do
+            head="$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)"
+            [ "$head" = "$SHA" ] || break
+            sleep 2
+          done
+          [ "$head" != "$SHA" ] || { echo "GitHub did not merge main into $BRANCH" >&2; exit 1; }
+          gh workflow run test.yml --ref "$BRANCH"
+          echo "Main moved. Pull request $number now holds it, and Tests runs again."

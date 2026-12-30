@@ -153,7 +153,7 @@ class TestLaunch:
 class TestBoardTemplate:
     def test_the_card_carries_the_critical_class(self):
         page = pathlib.Path("templates/work.html").read_text()
-        assert ':class="[g, { critical: it.critical }]"' in page
+        assert '{ critical: it.critical }' in page
         assert 'critical: this.intakeCritical' in page
 
     def test_the_stylesheet_paints_a_gold_border(self):

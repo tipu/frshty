@@ -2,7 +2,7 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from web.state import _config
 
@@ -35,6 +35,13 @@ def _template(name: str) -> HTMLResponse:
 
 
 @router.get("/", response_class=HTMLResponse)
+def home():
+    if not (_config.get("features") or {}).get("tickets"):
+        return RedirectResponse("/tasks", status_code=307)
+    return _template("index.html")
+
+
+@router.get("/feed", response_class=HTMLResponse)
 def dashboard():
     return _template("index.html")
 

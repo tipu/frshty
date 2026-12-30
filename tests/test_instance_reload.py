@@ -19,7 +19,7 @@ def fake_docker(gateway_exists: bool, gateway_restarts: bool, legacy_exists: boo
         calls.append(cmd)
         out, code = "", 0
         if cmd[:2] == ["docker", "ps"] and "label=frshty.instance" in cmd:
-            out = "frshty-frshty\n"
+            out = "frshty-frshty\tfrshty\nfrshty-browser\tfrshty\n"
         elif cmd[:2] == ["docker", "ps"]:
             out = "abc123\n" if names[cmd[-1][len("name=^"):-1]] else ""
         elif cmd[:2] == ["docker", "rename"]:

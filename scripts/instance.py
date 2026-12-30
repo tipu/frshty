@@ -9,6 +9,7 @@
     scripts/instance.py logs  config/frshty.toml
     scripts/instance.py gvoice-login config/personal.toml
     scripts/instance.py reload
+    scripts/instance.py deploy
     scripts/instance.py gateway-up --port 7130
     scripts/instance.py gateway-down
 
@@ -47,8 +48,15 @@ adds ssh hosts such as a Mac or Windows box the proof reaches over ssh.
 The container runs the code of the main checkout of this repository, mounted
 read-only at /app, not the copy baked into the image. `reload` sends SIGHUP
 to every instance container, and each restarts frshty.py on the new code while
-the tmux sessions of its running agents live on. Rebuild the image only when
-the Dockerfile changes.
+the tmux sessions of its running agents live on.
+
+A container that scripts/server_host.sh made has no /app mount and runs the
+code of its image. `deploy` covers both kinds. It rebuilds the image when a
+file in CONTAINER_FILES changed, and also after each commit when a container
+runs the code of its image. It then replaces each container made from an older
+version of those files. In every other container it first copies the committed
+code into /app when nothing is mounted there, and then reloads it. frshty.py
+resumes the open agent sessions of a container that was replaced.
 
 `down` writes the marker file ~/.frshty-containers/<key>/down, and `up`
 removes it. `ensure` runs `up` for each ~/.frshty-containers/*/config/*.toml
@@ -116,6 +124,14 @@ sys.path.insert(0, str(REPO))
 import core.git_util as git_util  # noqa: E402  (needs the path above)
 import core.drain as drain  # noqa: E402
 IMAGE = "frshty-instance:latest"
+CONTAINER_FILES = ["Dockerfile", "scripts/container_boot.py", "core/drain.py"]
+CONTAINER_LABEL = "frshty.container"
+COMMIT_LABEL = "frshty.commit"
+REPLACED = "-replaced"
+BOOT_SECONDS = 180
+SETTLE_SECONDS = 20
+APP = "/app/frshty.py"
+GATEWAY_APP = "/app/gateway.py"
 GATEWAY = "gateway"
 LEGACY_GATEWAY = "frshty-gateway"
 HOME = Path.home()
@@ -165,6 +181,18 @@ s.close()
 if check != "ok":
     sys.exit(f"quick_check failed: {check}")
 os.replace(part, dst)
+"""
+PRUNE_CODE = """
+import os, sys
+keep = set(sys.stdin.read().split("\\0"))
+for base, dirs, files in os.walk("/app"):
+    if base == "/app":
+        dirs[:] = [d for d in dirs if d != "config"]
+    links = [d for d in dirs if os.path.islink(os.path.join(base, d))]
+    for name in files + links:
+        path = os.path.join(base, name)
+        if os.path.relpath(path, "/app") not in keep:
+            os.remove(path)
 """
 SLACK_INT = "~/Documents/dev/slack_int"
 SLACK_INT_CODE = ["send.py", "resolve_user.py"]
@@ -574,6 +602,16 @@ def gvoice_login_args(config: dict) -> list[str]:
             "--entrypoint", "node", IMAGE, "--input-type=module", "-e", GVOICE_LOGIN_JS]
 
 
+def head_commit() -> str:
+    return git_util.run_git(REPO, ["rev-parse", "HEAD"]).stdout.strip()
+
+
+def container_version() -> str:
+    """The committed version of the files a running container cannot reload."""
+    blobs = git_util.run_git(REPO, ["rev-parse", *[f"HEAD:{path}" for path in CONTAINER_FILES]]).stdout
+    return "-".join(blob[:12] for blob in blobs.split())
+
+
 def build() -> int:
     """Build the image from the committed HEAD of this checkout. The shared
     checkout holds other agents' uncommitted edits, and none of them may
@@ -583,6 +621,8 @@ def build() -> int:
            "--build-arg", f"HOST_GID={os.getgid()}",
            "--build-arg", f"HOST_HOME={HOME}",
            "--build-arg", f"HOOK_DIR={hook_dir()}",
+           "--label", f"{CONTAINER_LABEL}={container_version()}",
+           "--label", f"{COMMIT_LABEL}={head_commit()}",
            "-"]
     with tempfile.TemporaryDirectory() as tmp:
         tar = Path(tmp) / "context.tar"
@@ -608,26 +648,231 @@ def container_id(name: str) -> str:
 
 
 def instance_containers() -> list[str]:
+    """The running containers that run frshty.py. A sidecar such as
+    <key>-browser carries the same label under another name."""
     r = subprocess.run(["docker", "ps", "--filter", "label=frshty.instance",
-                        "--format", "{{.Names}}"], capture_output=True, text=True, check=True)
-    return sorted(r.stdout.split())
+                        "--format", '{{.Names}}\t{{.Label "frshty.instance"}}'],
+                       capture_output=True, text=True, check=True)
+    rows = [line.split("\t") for line in r.stdout.splitlines()]
+    return sorted(name for name, key in rows if name == f"frshty-{key}")
 
 
-def app_pid(name: str) -> str:
-    r = subprocess.run(["docker", "exec", name, "pgrep", "-o", "-f", "/app/frshty.py"],
+def app_pid(name: str, program: str = APP) -> str:
+    r = subprocess.run(["docker", "exec", name, "pgrep", "-o", "-f", program],
                        capture_output=True, text=True)
     return r.stdout.strip()
 
 
-def reload(timeout: float = drain.DRAIN_SECONDS + 120) -> int:
-    """SIGHUP every instance container and restart the gateway when the host
-    runs one. Fails unless each instance runs a new frshty.py process
-    afterwards, or a gateway that exists does not restart. The old process
-    drains its live jobs first, so the wait covers the drain deadline and a
-    boot. The signal goes through `docker exec kill`, because `docker kill`
-    marks the container as manually stopped and Docker then skips it at the
-    next daemon start."""
+def inspect(ref: str) -> dict:
+    r = subprocess.run(["docker", "inspect", ref], capture_output=True, text=True)
+    return json.loads(r.stdout)[0] if r.returncode == 0 else {}
+
+
+def label(ref: str, name: str) -> str:
+    return ((inspect(ref).get("Config") or {}).get("Labels") or {}).get(name, "")
+
+
+def runs_image_code(name: str) -> bool:
+    """True when nothing is mounted at /app, so the container runs the code
+    of its image."""
+    return all(m["Destination"] != "/app" for m in inspect(name)["Mounts"])
+
+
+def copy_code(name: str) -> None:
+    """Put the committed HEAD into /app of a running container and remove the
+    files HEAD no longer has. tar replaces each file by a new one, so a script
+    that runs keeps its old text. /app/config belongs to the instance."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tar = Path(tmp) / "code.tar"
+        git_util.run_git(REPO, ["archive", "--format=tar", "-o", str(tar), "HEAD", "--",
+                                ".", ":(exclude)config"], timeout=600)
+        with open(tar, "rb") as code:
+            subprocess.run(["docker", "exec", "-i", "-u", "0", name, "tar", "-x", "-C", "/app",
+                            "--no-same-owner"], stdin=code, check=True)
+    files = git_util.run_git(REPO, ["ls-tree", "-r", "-z", "--name-only", "HEAD"]).stdout
+    subprocess.run(["docker", "exec", "-i", "-u", "0", name, "python", "-c", PRUNE_CODE],
+                   input=files, text=True, check=True)
+
+
+def clone_args(name: str) -> list[str]:
+    """The docker run command that makes the same container from IMAGE."""
+    box = inspect(name)
+    config, host = box["Config"], box["HostConfig"]
+    old = inspect(box["Image"]).get("Config") or {}
+    old_labels = old.get("Labels") or {}
+    args = ["docker", "run", "-d", "--name", name, "--network", host["NetworkMode"],
+            "--restart", host["RestartPolicy"]["Name"]]
+    if host.get("Init"):
+        args.append("--init")
+    if host.get("Memory"):
+        args += ["--memory", str(host["Memory"]), "--memory-swap", str(host["MemorySwap"])]
+    for gid in host.get("GroupAdd") or []:
+        args += ["--group-add", gid]
+    for path, opts in (host.get("Tmpfs") or {}).items():
+        args += ["--tmpfs", f"{path}:{opts}" if opts else path]
+    for device in host.get("Devices") or []:
+        args += ["--device", f"{device['PathOnHost']}:{device['PathInContainer']}"]
+    for key, value in (config.get("Labels") or {}).items():
+        if key not in old_labels:
+            args += ["--label", f"{key}={value}"]
+    for env in config.get("Env") or []:
+        if env not in (old.get("Env") or []):
+            args += ["-e", env]
+    for bind in host.get("Binds") or []:
+        args += ["-v", bind]
+    entry = config.get("Entrypoint") or []
+    if entry == (old.get("Entrypoint") or []):
+        entry = []
+    if entry:
+        args += ["--entrypoint", entry[0]]
+    return args + [IMAGE, *entry[1:], *(config.get("Cmd") or [])]
+
+
+def wait_for_app(name: str, old: str, timeout: float, program: str = APP) -> str:
+    """The pid of a `program` process other than `old`, "" when none starts."""
+    deadline = time.monotonic() + timeout
+    while True:
+        pid = app_pid(name, program)
+        if pid and pid != old:
+            return pid
+        if time.monotonic() > deadline:
+            return ""
+        time.sleep(1)
+
+
+def restore_replaced() -> None:
+    """Finish a replacement that was cut off: remove the old container when
+    the new one runs its program, and start the old one again when not."""
+    r = subprocess.run(["docker", "ps", "-a", "--format", '{{.Names}}\t{{.Label "frshty.instance"}}'],
+                       capture_output=True, text=True, check=True)
+    names = dict(line.split("\t") for line in r.stdout.splitlines())
+    for old, key in sorted(names.items()):
+        name = f"frshty-{key}" if key else GATEWAY
+        if old != name + REPLACED:
+            continue
+        if settled(name, APP if key else GATEWAY_APP):
+            subprocess.run(["docker", "rm", "-f", old], check=True, capture_output=True)
+        else:
+            put_back(name)
+
+
+def put_back(name: str) -> None:
+    subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+    subprocess.run(["docker", "start", name + REPLACED], check=True, capture_output=True)
+    subprocess.run(["docker", "rename", name + REPLACED, name], check=True, capture_output=True)
+
+
+def settled(name: str, program: str) -> bool:
+    """True when `program` runs and the same process still runs
+    SETTLE_SECONDS later. A restarted container can reuse the pid, so the
+    start time of the container counts too."""
+    def running() -> tuple[str, str]:
+        return app_pid(name, program), (inspect(name).get("State") or {}).get("StartedAt", "")
+
+    before = running()
+    if not before[0]:
+        return False
+    time.sleep(SETTLE_SECONDS)
+    return running() == before
+
+
+def swap(name: str, args: list[str], program: str) -> bool:
+    """Stop the container, run `args` in its place, and start the old one
+    again unless `program` starts there and lives for SETTLE_SECONDS. A mounted
+    checkout stays on the new commit, so this undoes a bad image or bad
+    container settings, not bad code."""
+    old = name + REPLACED
+    subprocess.run(["docker", "rename", name, old], check=True, capture_output=True)
+    subprocess.run(["docker", "stop", "-t", "60", old], check=True, capture_output=True)
+    r = subprocess.run(args, capture_output=True, text=True)
+    if r.returncode == 0 and wait_for_app(name, "", BOOT_SECONDS, program) and settled(name, program):
+        subprocess.run(["docker", "rm", "-f", old], check=True, capture_output=True)
+        return True
+    print(f"deploy: the new {name} did not start, so the old one runs again: {r.stderr.strip()}",
+          file=sys.stderr)
+    put_back(name)
+    return False
+
+
+def replace(name: str) -> bool:
+    """Make the instance container again from IMAGE. A container that runs the
+    code of its image has no config on this host, so its own settings are
+    copied."""
+    key = name[len("frshty-"):]
+    if os.environ.get("FRSHTY_PEER_SELF") == key:
+        print(f"deploy: {name} runs this command and cannot replace itself; run it on the host",
+              file=sys.stderr)
+        return False
+    if runs_image_code(name):
+        return swap(name, clone_args(name), APP)
+    root = CONTAINERS_ROOT / key
+    config_path = root / "config" / f"{key}.toml"
+    with instance_lock(root):
+        return swap(name, run_args(load(str(config_path)), config_path, check=False), APP)
+
+
+def replace_gateway() -> bool:
+    if runs_image_code(GATEWAY):
+        return swap(GATEWAY, clone_args(GATEWAY), GATEWAY_APP)
+    return swap(GATEWAY, gateway_args(int(inspect(GATEWAY)["Config"]["Cmd"][-1])), GATEWAY_APP)
+
+
+def deploy() -> int:
+    """Bring every running instance container to the committed HEAD."""
+    restore_replaced()
     names = instance_containers()
+    image_code = [name for name in names if runs_image_code(name)]
+    if label(IMAGE, CONTAINER_LABEL) != container_version() or (
+            image_code and label(IMAGE, COMMIT_LABEL) != head_commit()):
+        if build() != 0:
+            print("deploy: the image build failed", file=sys.stderr)
+            return 1
+    failed = []
+    current = []
+    for name in names:
+        if label(name, CONTAINER_LABEL) == container_version():
+            current.append(name)
+        elif replace(name):
+            print(f"deploy: {name} runs a new container")
+        else:
+            failed.append(name)
+    for name in current:
+        if name in image_code:
+            copy_code(name)
+    if container_id(GATEWAY):
+        if label(GATEWAY, CONTAINER_LABEL) != container_version():
+            if not replace_gateway():
+                failed.append(GATEWAY)
+        elif runs_image_code(GATEWAY):
+            copy_code(GATEWAY)
+    if current or not names:
+        code = reload(names=current)
+    else:
+        code = 0 if restart_gateway() else 1
+    subprocess.run(["docker", "image", "prune", "-f", "--filter", f"label={COMMIT_LABEL}"], capture_output=True)
+    if failed:
+        print(f"deploy: {', '.join(failed)} still runs an old container", file=sys.stderr)
+        return 1
+    return code
+
+
+def restart_gateway() -> bool:
+    if container_id(LEGACY_GATEWAY) and not container_id(GATEWAY):
+        subprocess.run(["docker", "rename", LEGACY_GATEWAY, GATEWAY], capture_output=True)
+    return not container_id(GATEWAY) or subprocess.run(
+        ["docker", "restart", GATEWAY], capture_output=True).returncode == 0
+
+
+def reload(timeout: float = drain.DRAIN_SECONDS + 120, names: list[str] | None = None) -> int:
+    """SIGHUP every instance container, or those in `names`, and restart the
+    gateway when the host runs one. Fails unless each instance runs a new
+    frshty.py process afterwards, or a gateway that exists does not restart.
+    The old process drains its live jobs first, so the wait covers the drain
+    deadline and a boot. The signal goes through `docker exec kill`, because
+    `docker kill` marks the container as manually stopped and Docker then
+    skips it at the next daemon start."""
+    if names is None:
+        names = instance_containers()
     if not names:
         print("reload: no instance container is running", file=sys.stderr)
         return 1
@@ -636,20 +881,12 @@ def reload(timeout: float = drain.DRAIN_SECONDS + 120) -> int:
         subprocess.run(["docker", "exec", name, "kill", "-HUP", "1"], check=True, capture_output=True)
     failed = []
     for name in names:
-        deadline = time.monotonic() + timeout
-        while True:
-            pid = app_pid(name)
-            if pid and pid != before[name]:
-                print(f"reload: {name} frshty.py {before[name] or '-'} -> {pid}")
-                break
-            if time.monotonic() > deadline:
-                failed.append(name)
-                break
-            time.sleep(1)
-    if container_id(LEGACY_GATEWAY) and not container_id(GATEWAY):
-        subprocess.run(["docker", "rename", LEGACY_GATEWAY, GATEWAY], capture_output=True)
-    gateway = container_id(GATEWAY)
-    if gateway and subprocess.run(["docker", "restart", GATEWAY], capture_output=True).returncode != 0:
+        pid = wait_for_app(name, before[name], timeout)
+        if pid:
+            print(f"reload: {name} frshty.py {before[name] or '-'} -> {pid}")
+        else:
+            failed.append(name)
+    if not restart_gateway():
         failed.append(GATEWAY)
     if failed:
         print(f"reload: {', '.join(failed)} did not restart", file=sys.stderr)
@@ -753,7 +990,7 @@ def down(config: dict) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="instance.py")
-    parser.add_argument("action", choices=["build", "check", "up", "down", "logs", "reload",
+    parser.add_argument("action", choices=["build", "check", "up", "down", "logs", "reload", "deploy",
                                            "ensure", "gateway-up", "gateway-down", "gvoice-login"])
     parser.add_argument("config", nargs="?")
     parser.add_argument("--port", type=int, default=7130, help="gateway listen port")
@@ -762,6 +999,8 @@ def main(argv: list[str] | None = None) -> int:
         return build()
     if args.action == "reload":
         return reload()
+    if args.action == "deploy":
+        return deploy()
     if args.action == "ensure":
         return ensure()
     if args.action == "gateway-up":

@@ -465,6 +465,7 @@ frshtyApp({
         const bodyMd = ref('');
         const policyStale = ref(false);
         const instanceName = ref('');
+        const features = ref({});
         const running = ref(false);
         const refreshing = ref(false);
         const loadError = ref('');
@@ -586,6 +587,7 @@ frshtyApp({
                 bodyMd.value = ml && ml.body_md ? ml.body_md : '';
                 const cfg = await cfgResp.json();
                 instanceName.value = cfg.job?.key || '';
+                features.value = cfg.features || {};
             } catch (e) {
                 loadError.value = e.message || String(e);
             }
@@ -877,7 +879,7 @@ frshtyApp({
         });
 
         return {
-            loops, counts, snoozed, generatedAt, bodyMd, policyStale, instanceName,
+            loops, counts, snoozed, generatedAt, bodyMd, policyStale, instanceName, features,
             running, refreshing, loadError, busy, cardError, replyDraft,
             submitPrOpen, submitPrRepos, submitPrBusy, submitPrBlocked,
             renderedBody, totalActive, totalReplyCount,
