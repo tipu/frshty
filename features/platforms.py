@@ -327,6 +327,10 @@ class BitbucketPlatform(_CIMonitorMixin):
     def _auth(self):
         return (self.user, self.token)
 
+    def _full_repo(self, repo: str) -> str:
+        """`repo` as org/name. A bare name is in this project's org."""
+        return repo if "/" in repo else f"{self.org}/{repo}"
+
     def list_my_open_prs(self) -> list[dict]:
         results = []
         with external_log.client("bitbucket", auth=self._auth(), timeout=30) as client:
@@ -427,7 +431,7 @@ class BitbucketPlatform(_CIMonitorMixin):
             return resp.text
 
     def get_pr_checks(self, repo: str, pr_id: int) -> list[dict] | None:
-        url = f"{self.BASE_URL}/repositories/{self.org}/{repo}/pullrequests/{pr_id}/statuses?pagelen=50"
+        url = f"{self.BASE_URL}/repositories/{self._full_repo(repo)}/pullrequests/{pr_id}/statuses?pagelen=50"
         with external_log.client("bitbucket", auth=self._auth(), timeout=30) as client:
             resp = client.get(url)
             if resp.status_code != 200:
@@ -443,6 +447,15 @@ class BitbucketPlatform(_CIMonitorMixin):
                 }
                 for s in resp.json().get("values", [])
             ]
+
+    def pr_missing(self, repo: str, pr_id: int) -> bool:
+        """True only when Bitbucket answers that the pull request, or its
+        repository, does not exist; Bitbucket gives the same answer for a
+        private repository the account cannot see. False when it exists or the
+        read failed for another reason."""
+        url = f"{self.BASE_URL}/repositories/{self._full_repo(repo)}/pullrequests/{pr_id}"
+        with external_log.client("bitbucket", auth=self._auth(), timeout=30) as client:
+            return client.get(url).status_code == 404
 
     def get_failed_logs(self, repo: str, pr_id: int) -> str:
         checks = self.get_pr_checks(repo, pr_id) or []

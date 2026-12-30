@@ -348,7 +348,7 @@ def _build_context(loop_type: str, ticket_key: str | None, repo: str | None, pr_
         lines = [
             f"# Reply to PR review comments — {head}", "",
             f"You are in the worktree for {ticket_key}. {len(comments)} review comment(s) need a reply.",
-            "Drafts below are a starting point. Some answers depend on input from teammates — if you are not sure of the answer, ask me before posting. Post each reply with `gh` only after I confirm the wording.", "",
+            "Drafts below are a starting point. Some answers depend on input from teammates — if you are not sure of the answer, ask me before posting. Post each reply only after I confirm the wording.", "",
         ]
         for c in comments:
             lines.append(f"## Comment #{c.get('id')} on {c.get('pr_repo')}#{c.get('pr_id')} ({c.get('path')}:{c.get('line')})")
@@ -386,7 +386,7 @@ def _build_context(loop_type: str, ticket_key: str | None, repo: str | None, pr_
             f"# Fix failing CI — {head}\n\n"
             f"ci_fix_attempts: {attempts}; reason: {reason}\n\n"
             f"PRs:\n{prs}\n\n"
-            "Reproduce the failure locally first (`gh run view --log-failed`), find the local equivalent of each failing step, fix it, and push."
+            "Read the log of each failed check and reproduce the failure locally first, find the local equivalent of each failing step, fix it, and push."
         )
 
     if loop_type in ("stale_own_prs", "peer_pr_reviews"):
