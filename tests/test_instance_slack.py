@@ -185,6 +185,23 @@ def test_opencode_binary_and_state_are_mounted_only_when_installed(host, tmp_pat
         assert (str(home / name), str(home / name), False) in binds
 
 
+def test_the_host_agy_is_mounted_only_where_it_can_run(host, tmp_path, monkeypatch):
+    slack, root, workspace, config_path = host
+    home = tmp_path / "home"
+    binary = home / ".local" / "bin" / "agy"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("")
+    (home / ".gemini").mkdir()
+    monkeypatch.setattr(instance, "HOME", home)
+    c = config(slack, workspace)
+    login = (str(home / ".gemini"), str(home / ".gemini"), False)
+    for system, mounted in (("Linux", True), ("Darwin", False)):
+        monkeypatch.setattr(instance.platform, "system", lambda: system)
+        binds = instance.mounts(c, config_path, root)
+        assert ((str(binary), "/usr/local/bin/agy", True) in binds) is mounted
+        assert login in binds
+
+
 def test_every_listed_workspace_mounts_its_capture(host):
     slack, root, workspace, config_path = host
     (slack / "messages" / "quartzmeetings").mkdir()

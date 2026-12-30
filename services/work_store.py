@@ -131,14 +131,21 @@ BUDGET_SPENT_PROMPT = (
     "that names what remains, and end your turn. The board does not continue "
     "this run again until the operator replies."
 )
-CONFER_RULE = (
-    "When the objective says to confer with the boys, or asks for a "
-    "multi-model consensus or an adversarial review, add deepseek as one more "
-    "voice beside the others: run "
-    f"`{llm.DEEPSEEK_SHELL} \"<prompt>\" < /dev/null` with the same "
-    "prompt the other voices get, and weigh its answer like theirs. opencode "
-    "waits for its standard input to close, so keep the redirect. "
-)
+
+
+def confer_rule(config: dict | None) -> str:
+    """The extra voices of a consensus, "" when the board config has none."""
+    return "".join(
+        "When the objective says to confer with the boys, or asks for a "
+        f"multi-model consensus or an adversarial review, add {name} as one more "
+        f"voice beside the others: run `{shell} \"<prompt>\" < /dev/null` with the same "
+        "prompt the other voices get, and weigh its answer like theirs. "
+        + ("opencode waits for its standard input to close, so keep the redirect. "
+           if name == "deepseek" else "")
+        for name, shell in llm.extra_reviewers(config).items()
+    )
+
+
 SECRET_RULE = (
     "Before you ask the operator for a password, a key or a token, run "
     "`python3 /app/scripts/secret.py` to list the secrets this instance holds, "

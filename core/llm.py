@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -1266,7 +1267,30 @@ DEEPSEEK_RUN = ["opencode", "run", "-m", DEEPSEEK_REVIEWER_MODEL]
 DEEPSEEK_ENV = {"OPENCODE_DISABLE_CLAUDE_CODE": "1"}
 DEEPSEEK_SHELL = f"OPENCODE_DISABLE_CLAUDE_CODE=1 opencode run -m {DEEPSEEK_REVIEWER_MODEL}"
 AGY_REVIEWER_MODEL = "gemini-4-neon-xhigh"
-AGY_SHELL = f"agy --dangerously-skip-permissions --model {AGY_REVIEWER_MODEL} -p"
+
+
+def deepseek_enabled(config: dict | None) -> bool:
+    """False only when the instance config sets [llm] deepseek = false."""
+    return ((config or {}).get("llm") or {}).get("deepseek") is not False
+
+
+def extra_reviewers(config: dict | None) -> dict[str, str]:
+    """The voices an agent runs beside claude and codex, each with the shell
+    command that takes the prompt as its next argument. Deepseek is one unless
+    [llm] deepseek = false. Agy is one when [work] agy_review = true, on the
+    model [work] agy_model names."""
+    voices = {"deepseek": DEEPSEEK_SHELL} if deepseek_enabled(config) else {}
+    work = (config or {}).get("work") or {}
+    if work.get("agy_review") is True:
+        model = shlex.quote(str(work.get("agy_model") or AGY_REVIEWER_MODEL))
+        voices["agy"] = f"agy --dangerously-skip-permissions --model {model} -p"
+    return voices
+
+
+def join_names(names: list[str], word: str = "and") -> str:
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} {word} {names[-1]}"
 
 
 def run_external_model(cmd: list[str], *, fn_name: str, model: str, prompt: str,
